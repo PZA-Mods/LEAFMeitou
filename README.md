@@ -1,0 +1,56 @@
+# LEAF on Meitou (beta 0.4.6)
+
+**LEAF, the Loose Ends Attachment Framework**, makes loose coats, capes, cloaks, ponchos, backpacks and the free-hanging tails of headbands
+move with real physics in Meitou: they swing when you start, stop and turn, lift when you run, and move with the game's wind and sand
+storms. On anyone, with nothing to set up. A port of LEAF for RE_Kenshi; mod makers can make items for it (see below).
+
+**Download:** the mod zip and its source zip are on the [Releases page](https://github.com/PZA-Mods/LEAFMeitou/releases). Building from source: [BUILD.md](BUILD.md).
+
+## Hotkeys
+
+| Key | What it does |
+|---|---|
+| **Shift+O** | Opens or closes the LEAF window |
+
+Nothing fires while you type in a text box.
+
+## The window
+- **Main**: Liveliness (one setting, Calm to Dramatic), Wind (Off to High), Storm wind, Beads.
+- **Cape**: four ready-made feels and fine-tuning sliders for capes made for LEAF.
+- **Coats**: auto-cloth on / off, "by armour" (heavy armour and plate never bend), three feels.
+- **Packs**: backpacks swing and bounce as one piece, three feels.
+- **?**: help. The **-** button shrinks the window to a small LEAF button (drag it, mouse wheel for its opacity, click or Shift+O for the
+  window). Everything you change is kept.
+
+## Requires
+**Meitou 0.20.1 up to 0.21.x**, Windows 64-bit. It refuses to load on other Meitou versions.
+
+## Install
+- Unpack `LEAFMeitou-0.4.6-beta.zip` into Kenshi's folder (`Kenshi\mods\LEAFMeitou\`), then tick
+  **LEAFMeitou** in Meitou's mod list.
+- It adds no items or world data: remove it and every garment is a normal, still garment again. The
+  original game never loads it (it has no RE_Kenshi plugin); LEAF for RE_Kenshi is a separate download.
+
+## This is a beta
+LEAF on Meitou has been run in Meitou (coats and capes moving, the window, the wind), and its physics core is the same code as LEAF for
+RE_Kenshi, checked bit for bit offline. **The newest build has passed its offline checks on Meitou 0.20.1 and 0.21.0 but has not been
+played in game yet.**
+
+Known limits:
+- **Ponchos and capes lift less than in LEAF for RE_Kenshi.** Meitou runs them on the automatic rig; the hand-rigged cape that gives the
+  RE_Kenshi version its lift at a run is being ported now (its maths are already shared with the plugin) and is switched off in this build.
+- No cloth on animals. Heavy armour and metal plate stay stiff on purpose.
+- Far away, cloth rests (it moves again as you come close).
+- Texts in English, Russian, Chinese and Japanese (machine translations, not yet checked by native speakers).
+
+## Reporting a bug
+Which garment, on whom (race, male or female), what it did (a short clip from the front at hip height helps most), your Meitou version and
+mod list, and Meitou's `log.txt` (in your Meitou folder) copied right after that session. Our lines start with `pza.leaf`. Post it
+in its thread on the Meitou Discord or in the Workshop page's Bug reports discussion.
+
+## For mod makers
+Items can opt in or out of LEAF with a `leaf.json` in their mod folder (the same file LEAF for RE_Kenshi reads).
+
+## Licence and source
+GNU GPL version 3 or later; the source is attached to the release (`-source.zip`), including the physics core. Made by **PZA**. Unofficial
+fan-made mod; not affiliated with Lo-Fi Games.
