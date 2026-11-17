@@ -43,6 +43,17 @@ Known limits:
 - Far away, cloth rests (it moves again as you come close).
 - Texts in English, Russian, Chinese and Japanese (machine translations, not yet checked by native speakers).
 
+## Planned
+Ideas and work in progress, no dates:
+- **Hand-rigged capes and ponchos on Meitou:** the full lift and flutter of the RE_Kenshi version (being ported now).
+- **macOS and Linux:** a C# version of the physics core, so LEAF runs everywhere Meitou does.
+- **Flags and banners** in the world that wave in the wind, and **rope bridges** that sway.
+- **More things that hang and swing:** tassels, sashes, scarves, armour skirts, necklaces and belt trinkets, things hanging off backpacks,
+  shackles and ropes, pack-animal bags; later hair and beards.
+- **For other mods:** hit impulses (a blow jolts beads and capes), wind overrides for weather mods, attachments added at run time, swing
+  speed for sound mods (bead clinks).
+- A live preview of the cloth in the LEAF window.
+
 ## Reporting a bug
 Which garment, on whom (race, male or female), what it did (a short clip from the front at hip height helps most), your Meitou version and
 mod list, and Meitou's `log.txt` (in your Meitou folder) copied right after that session. Our lines start with `pza.leaf`. Post it
