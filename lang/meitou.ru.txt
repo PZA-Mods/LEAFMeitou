@@ -1,0 +1,17 @@
+# LEAF for Meitou - русский текст (ru), только строки окна для Meitou. Остальные строки: ru.txt (копия файла LEAF).
+# MACHINE-DRAFTED (machine-drafted by Claude for PZA, 2026-11-17): not yet checked by a native speaker. Corrections are welcome and will be credited.
+# Format: key = text (UTF-8). \n = new line. {1}..{5} are filled in by LEAF: keep every one of them.
+# Letters: only those in Kenshi's Russian fonts (ASCII and Cyrillic): no typographic quotes, no long dash.
+
+# the full name stays in English in every language (a product name; the user, 2026-11-16)
+meitou.win.title = LEAF - Loose Ends Attachment Framework
+meitou.tab.help = ?
+meitou.help.main = ГЛАВНОЕ\nЖивость: одна настройка для всего движения, от Тихо до Бурно.\nВетер: насколько сильно ветер игры двигает бусы и плащи, от Выкл до Сильный.\nВетер бури: больше ветра в песчаных и пыльных бурях, где ветер игры - лишь лёгкий бриз.\nБусы: главный выключатель всей физики LEAF.\nПеречитать: снова читает LEAF.ini после ручной правки (сначала LEAF.ini самого LEAF для RE_Kenshi, если он установлен, затем LEAF.ini этого мода поверх).
+meitou.help.tips = ПОЛЕЗНО\nНаведите мышь на любую кнопку, чтобы узнать, что она делает. Shift+O открывает и закрывает это окно (но не пока вы печатаете в поле ввода). Кнопка - сворачивает окно в маленькую кнопку LEAF: перетащите её, чтобы переместить, колесо мыши над ней меняет прозрачность, щелчок по ней или Shift+O возвращает полное окно. Всё, что вы здесь меняете, сохраняется: переключатели - также на странице Настройки > Моды в Meitou, остальное - в LEAF.ini этого мода.
+meitou.packs.wait = Сохранено; собственное качание сумки появится в следующей версии LEAF для Meitou.
+meitou.wind.wait = Сохранено; ветер Meitou дойдёт до ткани в следующей версии LEAF для Meitou.
+meitou.moving.off = {1}: {2} - LEAF для него выключен ({3})
+meitou.moving.tassels = {1}: {2} - кисти лямок, качание {3}
+meitou.moving.chest = {1}: пружина груди ({2})
+meitou.cape.wait = Сохранено; используется плащами с ручной оснасткой, которых в Meitou пока нет.
+meitou.help.colliders = ТКАНЬ ПОВЕРХ РЮКЗАКА И ОРУЖИЯ\nПлащи и накидки ложатся поверх рюкзака и поверх оружия на спине или бедре: в Meitou оба включены по умолчанию. Кнопки Ткань поверх рюкзака и Ткань поверх оружия на этой странице или страница Настройки > Моды в Meitou выключают любое из них.

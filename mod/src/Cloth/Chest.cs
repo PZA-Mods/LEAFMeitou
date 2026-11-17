@@ -1,0 +1,232 @@
+// LEAF for Meitou. Author: PZA. Licence: GPLv3 or later.
+// The chest spring (LEAF\src\ChestJiggle.h through leafcore ABI 2, and the plugin's ChestFrame behaviour in ChainRig.cpp, read only):
+// a damped spring on the female skeleton's "L Boob" / "R Boob" bones, both children of "Bip01 Spine2" (F152: the female body and
+// many female armours are weighted to them, and no animation moves them).
+//
+// In Meitou those are ordinary BODY-rig handles, so the spring is a palette write on handles that already exist: after Meitou's pose
+// (the Repose postfix, the same per-character worker as the cloth), each bone's skin matrix gets a model-space move = Spine2's derived
+// rotation x (the spring's Spine2-local offset x Spine2's scale). Everything skinned to the bone (body skin, armour) follows.
+//
+// Rules, each counted / logged:
+//   - only rigs with both bones parented to Spine2 (male / other races: "no chest bones");
+//   - a ragdolled body (CharState.PosedRagdoll set) is released: no write, spring reset;
+//   - P4 (WP-B, 2026-11-16): also released whenever the state rules hide the cloth (States.ChestRelease: down / KO, in bed or prison,
+//     carried, carrying, on a machine, dead, the 3 s after getting up, not among the cloth candidates), as the plugin's ChestFrame does
+//     (it springs only the cloth candidates, and lets go while down / in bed);
+//   - dt from the cloth clock per character (game time, 0 while paused); paused frames keep the last offset (the header returns 0 at
+//     dt 0, which would snap the chest to rest whenever the game pauses);
+//   - at most MaxChests characters; a fault turns the spring off for that character; every write is finite or skipped.
+// The bed / KO facts come from the snapshot through the state reader (WorldSnapshot.cs InBed / Down; Cloth\States.cs).
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using Meitou.Data.Characters;
+using PZA.LEAF.Meitou.Native;
+
+namespace PZA.LEAF.Meitou.Cloth;
+
+/// <summary>The chest presets (the RE_Kenshi LEAF window's Packs tab: firm / soft / bouncy = loose; LEAF 05df3ea values, Soft default).</summary>
+public static class ChestConfig
+{
+    public const string Firm = "Firm", Soft = "Soft", Loose = "Loose";
+    public static readonly string[] Presets = [Firm, Soft, Loose];
+
+    static volatile bool s_on = true;
+    static volatile string s_preset = Soft;
+    public static bool On => s_on;
+    public static string Preset => s_preset;
+
+    /// <summary>Copied from the Settings page once a frame on the render thread (HostPatches), read by the pose workers.</summary>
+    public static void Set(bool on, string? preset)
+    {
+        s_on = on;
+        s_preset = preset is Firm or Soft or Loose ? preset : Soft;
+    }
+
+    public static LeafChestParams Params(string preset)
+    {
+        // LEAF 05df3ea (2026-11-16): the springs sit off the running rhythm (the old ones resonated with a 2.3-3 Hz body bob and rode their
+        // soft limits half the time: "rigid, weird"); the in-limit is 0.15 (1.5 cm), was a fixed 0.04. Values = LeafWindow.cpp's Packs tab.
+        var p = new LeafChestParams { Size = (uint)Unsafe.SizeOf<LeafChestParams>(), Gain = 1f, MaxIn = 0.15f, SideGain = 0.15f, InGain = 0.20f };
+        (p.Hz, p.Damp, p.MaxUp, p.MaxSide) = preset switch
+        {
+            Firm => (4.5f, 0.40f, 0.35f, 0.20f),
+            Loose => (2.4f, 0.23f, 0.70f, 0.30f),   // "Loose+" (LEAF fdcf0b8, user: "ever so slightly turned up"): +19% run bounce, <= 66% of the limit
+            _ => (3.4f, 0.32f, 0.50f, 0.25f),   // Soft, the default (= ChestJiggle Params() defaults)
+        };
+        return p;
+    }
+}
+
+/// <summary>Where a rig's chest bones are (null in the table = the rig has none).</summary>
+public sealed class ChestRig
+{
+    public required int L, R, Spine;
+    public required Quaternion SpineBind;        // Spine2's bind rotation in model space
+    public required Vector3 BindL, BindR;        // the bones' bind positions in model space (what their skin matrices move)
+    public required Vector3 Up, In;              // Spine2-local axes: up the body at bind, into the ribcage
+
+    static readonly ConditionalWeakTable<SkeletonRig, StrongBox<ChestRig?>> s_byRig = new();
+    public static int NoChestRigs;
+
+    public static ChestRig? Of(SkeletonRig rig) => s_byRig.GetValue(rig, r => new StrongBox<ChestRig?>(Make(r))).Value;
+
+    static ChestRig? Make(SkeletonRig rig)
+    {
+        int? l = rig.Handle("L Boob"), r = rig.Handle("R Boob"), sp = rig.Handle("Bip01 Spine2");
+        if (l is not int hl || r is not int hr || sp is not int hs || rig.Parent[hl] != hs || rig.Parent[hr] != hs)
+        {
+            Interlocked.Increment(ref NoChestRigs);
+            return null;
+        }
+        var bind = Quaternion.Inverse(rig.BindRotationInverse[hs]);
+        var up = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, Quaternion.Inverse(bind)));
+        // into the ribcage: minus the mean of the two bones' local offsets under Spine2, across up (ChainRig.cpp ChestFrame)
+        var initL = rig.ByHandle[hl]!.Position; var initR = rig.ByHandle[hr]!.Position;
+        var inn = -(initL + initR) * 0.5f;
+        inn -= up * Vector3.Dot(inn, up);
+        inn = inn.LengthSquared() > 1e-8f ? Vector3.Normalize(inn) : Vector3.UnitZ;
+        var cr = new ChestRig { L = hl, R = hr, Spine = hs, SpineBind = bind, BindL = rig.BindPosition[hl], BindR = rig.BindPosition[hr], Up = up, In = inn };
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        Leaf.LogRule("chest rig", Strings.Format("log.chest_rig", rig.BoneCount, hl, hr, hs,
+            $"{up.X.ToString("0.00", inv)} {up.Y.ToString("0.00", inv)} {up.Z.ToString("0.00", inv)}",
+            $"{inn.X.ToString("0.00", inv)} {inn.Y.ToString("0.00", inv)} {inn.Z.ToString("0.00", inv)}"));
+        return cr;
+    }
+}
+
+/// <summary>One character's chest spring.</summary>
+public sealed unsafe class ChestChar
+{
+    public const int MaxChests = 64;
+    public static int Live, Releases, Faults, Writes, Held, NonFinite, Rebases, Capped;
+
+    readonly ChestHandle _h;
+    public readonly ChestRig Rig;
+    public readonly object Asset;
+    readonly object _state;   // the CharState (the table's key; a value may hold its key in a ConditionalWeakTable)
+    public bool Off;
+    bool _stepped, _ragdolled, _haveOrigin;
+    double _tLast;
+    Vector3 _origin;
+    readonly float[] _off = new float[6];
+
+    ChestChar(ChestRig rig, object asset, object state, nint h) { Rig = rig; Asset = asset; _state = state; _h = new ChestHandle(h); Interlocked.Increment(ref Live); }
+    ~ChestChar() => Interlocked.Decrement(ref Live);
+
+    static readonly ConditionalWeakTable<object, ChestChar> s_byState = new();
+    static readonly object s_create = new();
+
+    public static IEnumerable<ChestChar> All() { foreach (var kv in s_byState) yield return kv.Value; }
+
+    /// <summary>The state's chest spring for this asset (made on first need); null when capped or refused.</summary>
+    public static ChestChar? For(object state, object asset, ChestRig rig)
+    {
+        if (s_byState.TryGetValue(state, out var c) && ReferenceEquals(c.Asset, asset)) return c;
+        lock (s_create)
+        {
+            if (s_byState.TryGetValue(state, out c))
+            {
+                if (ReferenceEquals(c.Asset, asset)) return c;
+                s_byState.Remove(state);
+            }
+            if (Live >= MaxChests) { Interlocked.Increment(ref Capped); Leaf.LogRule("chest cap", Strings.Format("log.chest_cap", MaxChests)); return null; }
+            nint h = LeafCore.leaf_chest_create();
+            if (h == 0) { Leaf.LogRule("chest refused", Strings.Format("log.chest_refused", LeafCore.LastError())); return null; }
+            c = new ChestChar(rig, asset, state, h);
+            s_byState.AddOrUpdate(state, c);
+            Leaf.LogRule("chest running", Strings.Format("log.chest_running", ChestConfig.Preset));
+            return c;
+        }
+    }
+
+    public static void Drop(object state)
+    {
+        if (s_byState.TryGetValue(state, out _)) lock (s_create) s_byState.Remove(state);
+    }
+
+    public LeafChestCounters Counters()
+    {
+        var n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) };
+        if (LeafCore.leaf_chest_get_counters(_h.DangerousGetHandle(), &n) != LeafCore.Ok) n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) };
+        return n;
+    }
+
+    /// <summary>One frame, after Meitou's pose (and the cloth): writes the two bones' skin matrices (and Previous on a first pose / snap).</summary>
+    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, bool ragdoll)
+    {
+        if (Off) return;
+        var r = Rig;
+        if (bones.Length <= Math.Max(r.Spine, Math.Max(r.L, r.R))) return;
+        int rule = ragdoll ? Rule.Ragdoll : Rule.None;
+        if (ragdoll || States.ChestRelease(_state, out rule))
+        {   // the body is driven by physics, or the state rules hide the cloth: give the bones back (Meitou's own pose), restart the spring after
+            if (!_ragdolled)
+            {
+                _ragdolled = true; Interlocked.Increment(ref Releases);
+                if (ragdoll) Leaf.LogRule("chest release", Strings.Get("log.chest_release"));
+                else Leaf.LogRule("chest release " + Rule.Name(rule), Strings.Format("state.chest_release", Rule.Name(rule)));
+            }
+            LeafCore.leaf_chest_reset(_h.DangerousGetHandle());
+            _stepped = false;
+            return;
+        }
+        _ragdolled = false;
+
+        // snap / first pose: Meitou copied Bones into Previous before this postfix (bitwise equal on the spine and the bones)
+        bool snap = previous.Length == bones.Length && previous[r.Spine].Equals(bones[r.Spine]) && previous[r.L].Equals(bones[r.L]) && previous[r.R].Equals(bones[r.R]);
+
+        double t = ClothClock.GameSeconds;
+        float dt;
+        if (!_stepped) { dt = 0; _tLast = t; }
+        else { double d = t - _tLast; if (d > 0) _tLast = t; else d = 0; dt = (float)d; }
+
+        if (dt > 0 || !_stepped)
+        {
+            if (!Matrix4x4.Decompose(world, out _, out var qWorld, out var pWorld)) return;
+            if (!_haveOrigin || Vector3.Distance(pWorld, _origin) > Leaf.RebaseDistance)
+            {
+                if (_haveOrigin) { Interlocked.Increment(ref Rebases); LeafCore.leaf_chest_reset(_h.DangerousGetHandle()); }
+                _origin = new Vector3(MathF.Round(pWorld.X), MathF.Round(pWorld.Y), MathF.Round(pWorld.Z));
+                _haveOrigin = true;
+            }
+            var w = world; w.Translation -= _origin;
+            // the bones' animated rest points, in the re-based world
+            var bl = Vector3.Transform(Vector3.Transform(r.BindL, bones[r.L]), w);
+            var br = Vector3.Transform(Vector3.Transform(r.BindR, bones[r.R]), w);
+            // Spine2's world rotation: world x (skin rotation x bind rotation)
+            if (!Matrix4x4.Decompose(bones[r.Spine], out _, out var qSkin, out _)) return;
+            var qSpineWorld = Quaternion.Normalize(qWorld * Quaternion.Normalize(qSkin * r.SpineBind));
+            var m = Matrix4x4.CreateFromQuaternion(qSpineWorld);   // row-vector: Ogre's R transposed = world -> local (LEAF's Rinv)
+            float* pW = stackalloc float[6] { bl.X, bl.Y, bl.Z, br.X, br.Y, br.Z };
+            float* rinv = stackalloc float[9] { m.M11, m.M12, m.M13, m.M21, m.M22, m.M23, m.M31, m.M32, m.M33 };
+            float* up = stackalloc float[3] { r.Up.X, r.Up.Y, r.Up.Z };
+            float* inn = stackalloc float[3] { r.In.X, r.In.Y, r.In.Z };
+            var prm = ChestConfig.Params(ChestConfig.Preset);
+            int rc;
+            fixed (float* off = _off) rc = LeafCore.leaf_chest_step(_h.DangerousGetHandle(), &prm, pW, rinv, up, inn, dt, off);
+            _stepped = true;
+            if (rc != LeafCore.Ok)
+            {
+                Off = true; Interlocked.Increment(ref Faults);
+                Leaf.Fault("chest", LeafCore.LastError());
+                return;
+            }
+        }
+        else Interlocked.Increment(ref Held);   // paused: the last offset stays (never snaps to rest)
+
+        // Spine2-local offset -> model: Spine2's derived rotation x (offset x Spine2's scale)
+        if (!Matrix4x4.Decompose(bones[r.Spine], out var sSkin, out var qS, out _)) return;
+        var qDer = Quaternion.Normalize(qS * r.SpineBind);
+        float sc = sSkin.Y;
+        var dl = Vector3.Transform(new Vector3(_off[0], _off[1], _off[2]) * sc, qDer);
+        var dr = Vector3.Transform(new Vector3(_off[3], _off[4], _off[5]) * sc, qDer);
+        if (!float.IsFinite(dl.X + dl.Y + dl.Z + dr.X + dr.Y + dr.Z)) { Interlocked.Increment(ref NonFinite); return; }
+        bones[r.L].Translation += dl;
+        bones[r.R].Translation += dr;
+        if (snap) { previous[r.L] = bones[r.L]; previous[r.R] = bones[r.R]; }
+        Interlocked.Increment(ref Writes);
+    }
+
+    /// <summary>The last offsets (Spine2-local, model units), for the check and the 5 s line.</summary>
+    public (Vector3 L, Vector3 R) LastOffsets => (new Vector3(_off[0], _off[1], _off[2]), new Vector3(_off[3], _off[4], _off[5]));
+}

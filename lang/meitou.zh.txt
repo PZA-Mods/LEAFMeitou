@@ -1,0 +1,16 @@
+# LEAF for Meitou - 简体中文 (zh)，仅 Meitou 窗口专用的文字。其余文字：zh.txt（LEAF 文件的副本）。
+# MACHINE-DRAFTED (machine-drafted by Claude for PZA, 2026-11-17): not yet checked by a native speaker. Corrections are welcome and will be credited.
+# Format: key = text (UTF-8). \n = new line. {1}..{5} are filled in by LEAF: keep every one of them.
+
+# the full name stays in English in every language (a product name; the user, 2026-11-16)
+meitou.win.title = LEAF - Loose Ends Attachment Framework
+meitou.tab.help = ?
+meitou.help.main = 主页\n活力：一个设置决定一切摆动的活跃程度，从平静到夸张。\n风：游戏自身的风吹动珠串和披风的强度，从关到强。\n风暴之风：沙暴和尘暴中额外的风，因为游戏自身的风在那里只是微风。\n珠串：LEAF 所有物理效果的总开关。\n重读设置：手动编辑 LEAF.ini 之后重新读取（先读 RE_Kenshi 版 LEAF 自己的 LEAF.ini（如已安装），再在其上叠加本模组的 LEAF.ini）。
+meitou.help.tips = 小提示\n把鼠标悬停在任何按钮上即可查看它的作用。Shift+O 打开或关闭此窗口（在文本框中输入时无效）。- 按钮把窗口缩成一个小 LEAF 按钮：拖动它可以移动，在它上面滚动鼠标滚轮可调整透明度，单击它或按 Shift+O 可恢复完整窗口。你在这里的所有更改都会保存：开关同时显示在 Meitou 的 设置 > 模组 页面上，其余保存在本模组的 LEAF.ini 中。
+meitou.packs.wait = 已保存；背包自身的摆动将在之后的 LEAF for Meitou 中加入。
+meitou.wind.wait = 已保存；Meitou 的风将在之后的 LEAF for Meitou 中作用到布料上。
+meitou.moving.off = {1}：{2} - LEAF 对其已关闭（{3}）
+meitou.moving.tassels = {1}：{2} - 背带流苏，摆动 {3}
+meitou.moving.chest = {1}：胸部弹簧（{2}）
+meitou.cape.wait = 已保存；供手工绑定的披风使用，Meitou 目前还没有这类披风。
+meitou.help.colliders = 布料盖过背包和武器\n外套、披风和斗篷会覆盖在背包和背上或腰间的武器之上：在 Meitou 中两者默认开启。本页的 布料盖过背包 和 布料盖过武器 按钮，或 Meitou 的 设置 > 模组 页面，可以分别关闭。

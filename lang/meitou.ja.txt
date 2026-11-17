@@ -1,0 +1,16 @@
+# LEAF for Meitou - 日本語 (ja)。Meitou 用ウィンドウだけの文。ほかの文：ja.txt（LEAF のファイルの写し）。
+# MACHINE-DRAFTED (machine-drafted by Claude for PZA, 2026-11-17): not yet checked by a native speaker. Corrections are welcome and will be credited.
+# Format: key = text (UTF-8). \n = new line. {1}..{5} are filled in by LEAF: keep every one of them.
+
+# the full name stays in English in every language (a product name; the user, 2026-11-16)
+meitou.win.title = LEAF - Loose Ends Attachment Framework
+meitou.tab.help = ?
+meitou.help.main = メイン\n躍動感：すべての動きの活発さをひとつで設定。穏やかから劇的まで。\n風：ゲーム自身の風がビーズとマントを動かす強さ。オフから強まで。\n嵐の風：砂嵐や塵嵐での追加の風。そこではゲーム自身の風はそよ風にすぎない。\nビーズ：LEAF の物理すべての主スイッチ。\n再読み込み：LEAF.ini を手で編集したあとに読み直す（RE_Kenshi 版 LEAF の LEAF.ini があればそれを先に、その上にこの MOD の LEAF.ini）。
+meitou.help.tips = 便利\nボタンにマウスを重ねると、何をするかが表示されます。Shift+O でこのウィンドウを開閉します（テキスト欄に入力中は無効）。- ボタンでウィンドウを小さな LEAF ボタンにたためます：ドラッグで移動、ボタンの上でマウスホイールを回すと不透明度が変わり、クリックか Shift+O で元のウィンドウに戻ります。ここで変えた内容はすべて保存されます：スイッチは Meitou の 設定 > MOD ページにも表示され、残りはこの MOD の LEAF.ini に保存されます。
+meitou.packs.wait = 保存済み。カバン自体の揺れは今後の LEAF for Meitou で加わります。
+meitou.wind.wait = 保存済み。Meitou の風が布に届くのは今後の LEAF for Meitou からです。
+meitou.moving.off = {1}：{2} - この人物では LEAF はオフ（{3}）
+meitou.moving.tassels = {1}：{2} - 肩ひもの房、揺れ {3}
+meitou.moving.chest = {1}：胸のばね（{2}）
+meitou.cape.wait = 保存済み。手作業でリグを組んだマントが使う値ですが、Meitou にはまだありません。
+meitou.help.colliders = 布を背負い袋と武器の上に\n外套やマントは、背負い袋と、背中や腰の武器の上にかかります。Meitou ではどちらも初期設定でオンです。このページの 2 つのボタン、または Meitou の 設定 > MOD ページで、それぞれオフにできます。

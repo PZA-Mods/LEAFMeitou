@@ -1,0 +1,70 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- LEAF for Meitou: the code mod (author PZA, GPLv3 or later). Built against MeitouClient 0.20.1 (gameVersion "=0.20.1").
+       The game supplies every Meitou assembly and 0Harmony at run time: they are referenced by path with Private="false" and never copied
+       into git or the output. Override MeitouDir to build against another unpacked Meitou release. -->
+  <PropertyGroup>
+    <!-- 0.20.1's MeitouClient.runtimeconfig.json: tfm net11.0, Microsoft.NETCore.App 11.0.0. The normal build needs a .NET 11 SDK. -->
+    <TargetFramework>net11.0</TargetFramework>
+    <!-- Fallback when only an older SDK is installed (this machine had SDK 10.0.402, 2026-11-15): compile against the .NET 11 framework
+         assemblies that ship inside the Meitou release instead of the SDK's reference pack. The output references System.Runtime 11.0.0.0
+         exactly as a net11.0 build does; only the TargetFramework attribute is left out. Force either way with -p:LeafGameFramework=true|false. -->
+    <LeafGameFramework Condition="'$(LeafGameFramework)' == '' and $([MSBuild]::VersionLessThan('$(NETCoreSdkVersion)', '11.0'))">true</LeafGameFramework>
+    <TargetFramework Condition="'$(LeafGameFramework)' == 'true'">net10.0</TargetFramework>
+    <AssemblyName>LEAFMeitou</AssemblyName>
+    <RootNamespace>PZA.LEAF.Meitou</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>0.2.0</Version>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Authors>PZA</Authors>
+    <Company>PZA</Company>
+    <Product>LEAF for Meitou</Product>
+    <Copyright>PZA, GPLv3 or later</Copyright>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=LEAFMeitou/mod</PathMap>
+  </PropertyGroup>
+
+  <!-- MeitouDir: pass /p:MeitouDir=<an unpacked Meitou release>, or set it in mod\local.props (git-ignored; see build.ps1) -->
+  <Import Project="$(MSBuildThisFileDirectory)local.props" Condition="'$(MeitouDir)' == '' And Exists('$(MSBuildThisFileDirectory)local.props')" />
+
+  <ItemGroup>
+    <Reference Include="MeitouClient"><HintPath>$(MeitouDir)\MeitouClient.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Simulation"><HintPath>$(MeitouDir)\Meitou.Simulation.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Core"><HintPath>$(MeitouDir)\Meitou.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Data"><HintPath>$(MeitouDir)\Meitou.Data.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(MeitouDir)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(LeafGameFramework)' == 'true'">
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(LeafGameFramework)' == 'true'">
+    <GameFramework Include="$(MeitouDir)\System*.dll;$(MeitouDir)\mscorlib.dll;$(MeitouDir)\netstandard.dll"
+                   Exclude="$(MeitouDir)\*Native*.dll" />
+    <Reference Include="@(GameFramework)"><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <PropertyGroup>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="tools\**;out\**" />
+    <None Remove="tools\**;out\**" />
+    <None Include="meitou.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- WP-I: PZA's Meitou UI, compiled in as source (each mod has its own copy: PzaUi.cs header) -->
+    <Compile Include="..\..\PZAMeitouUi\src\*.cs" Link="PzaMeitouUi\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <Target Name="CheckMeitouDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(MeitouDir)\MeitouClient.dll')"
+           Text="MeitouClient.dll not found in MeitouDir='$(MeitouDir)'. Unpack Meitou 0.20.1 there or pass -p:MeitouDir=..." />
+  </Target>
+</Project>

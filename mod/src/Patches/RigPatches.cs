@@ -1,0 +1,454 @@
+// LEAF for Meitou. Author: PZA. Licence: GPLv3 or later.
+// The rig patch (docs/rig-patch.md section 6, R1-R6). Render side only, display-only, unhashed. Types by name (GameAccess), patched by name and
+// parameter list; every patch catches its own exceptions (Leaf.Exception), so a bug here turns LEAF off, never the game.
+using System.Numerics;
+using System.Reflection;
+using HarmonyLib;
+using Meitou.Data.Characters;
+using PZA.LEAF.Meitou.Cloth;
+using PZA.LEAF.Meitou.Game;
+
+namespace PZA.LEAF.Meitou.Patches;
+
+/// <summary>What one CharacterContent.Build is doing (render thread; set by the Build prefix, cleared by its finalizer).</summary>
+sealed class BuildContext
+{
+    public required CharacterAppearance Look;
+    public int MessagesBefore;
+    public bool BodyRigSeen;
+    public SkeletonRig? BodyRig;
+    public ExtRig? Ext;
+    public string? WornName;   // the garments' worn mesh names, for the log
+    public string? BodySkelPath;   // the body skeleton's file (the pack capsules read Spine2's bind z from it)
+    public Dictionary<string, Segment> ByWorn = new(StringComparer.OrdinalIgnoreCase);   // worn mesh file name -> its segment (R2)
+    public Dictionary<string, BeadSegment> BeadByWorn = new(StringComparer.OrdinalIgnoreCase);   // bead worn mesh (or okr_hidden.mesh) -> its segment (R2)
+    public int Swaps, Reduced;
+}
+
+public static class RigPatches
+{
+    [ThreadStatic] static BuildContext? t_ctx;
+
+    /// <summary>The extended rig of the CharacterContent.Build running on this thread (null: none, or not extended yet: it is set by the
+    /// BodyRig postfix). For WP-F's AddItemParts prefix.</summary>
+    public static ExtRig? CurrentExt => t_ctx?.Ext;
+    /// <summary>The look the current Build is making (null outside a Build).</summary>
+    public static CharacterAppearance? CurrentLook => t_ctx?.Look;
+
+    /// <summary>WP-F: the bead segments a look wears (0-2), asked once per BodyRig postfix after the garment pick: (look, rigs, body rig,
+    /// body skeleton name). Null = no beads module.</summary>
+    public static Func<CharacterAppearance, CharacterRigs, SkeletonRig, string, IReadOnlyList<BeadSpec>>? BeadProvider;
+    /// <summary>WP-F: one bead segment's step, called in the Repose postfix after the cloth drivers: (renderer state, asset, ext, segment,
+    /// bones, previous, world). It writes the segment's handles in bones (and the Radiant lamp's attach entry).</summary>
+    public delegate void BeadStepFn(object state, object asset, ExtRig ext, BeadSegment seg, Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world);
+    public static BeadStepFn? BeadStep;
+    /// <summary>The hand-rig cape step (CapeStep.h via leaf_cape_*), same shape as BeadStep; null until ported (RigStore.HandRigReady).</summary>
+    public static BeadStepFn? CapeStep = CapeChar.StepFn;
+
+    static FieldInfo? s_liveAsset;   // CharacterRenderer+Live.Asset, for the portrait prefix (boxed by Harmony's __args)
+    static int s_builds, s_extBuilds, s_padHits, s_shortHits, s_portraitPads, s_reposes, s_written;
+    public static int Builds => s_builds;
+    public static int ExtBuilds => s_extBuilds;
+    public static int PadHits => s_padHits;
+    public static int ShortShapeHits => s_shortHits;
+    public static int PortraitPads => s_portraitPads;
+    public static int Reposes => s_reposes;
+    public static int WrittenFrames => s_written;
+
+    /// <summary>Patches the game; returns one line per target (what was patched or why not).</summary>
+    public static List<string> Apply(Harmony h)
+    {
+        var lines = new List<string>();
+        var self = typeof(RigPatches);
+        HarmonyMethod M(string name) => new(AccessTools.Method(self, name));
+        void Patch(Type t, string method, Type[]? args, string? prefix = null, string? postfix = null, string? finalizer = null)
+        {
+            var target = args is null ? AccessTools.Method(t, method) : AccessTools.Method(t, method, args);
+            if (target is null) { lines.Add($"MISSING {t.Name}.{method}"); return; }
+            h.Patch(target, prefix is null ? null : M(prefix), postfix is null ? null : M(postfix), null, finalizer is null ? null : M(finalizer));
+            lines.Add($"patched {t.Name}.{method}({string.Join(", ", target.GetParameters().Select(p => p.ParameterType.Name))})"
+                      + $"{(prefix is null ? "" : " prefix")}{(postfix is null ? "" : " postfix")}{(finalizer is null ? "" : " finalizer")}");
+        }
+
+        var cc = GameAccess.CharacterContent;
+        var cr = GameAccess.CharacterRenderer;
+        var live = AccessTools.Inner(cr, "Live");
+        s_liveAsset = live is null ? null : AccessTools.Field(live, "Asset");
+
+        Patch(cc, "Build", [typeof(CharacterAppearance)], prefix: nameof(BuildPrefix), postfix: nameof(BuildPostfix), finalizer: nameof(BuildFinalizer));   // R3 (+ context)
+        Patch(cc, "BodyRig", [typeof(CharacterAppearance), typeof(string)], postfix: nameof(BodyRigPostfix));   // R1
+        // R2: the private Mesh(string path, int? boneCount, float lodScale, bool shadowLevels, LimbHide? limbs, bool close, bool icon, string? partMap,
+        // bool worn) (CharacterContent.cs:646); LimbHide is a nested private record, so the overload is found by its parameter names.
+        var mesh = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == "Mesh" && m.GetParameters() is { Length: 9 } ps
+            && ps[0].Name == "path" && ps[0].ParameterType == typeof(string) && ps[1].Name == "boneCount" && ps[1].ParameterType == typeof(int?)
+            && ps[8].Name == "worn" && ps[8].ParameterType == typeof(bool));
+        if (mesh is null) lines.Add("MISSING CharacterContent.Mesh(path, boneCount, ..., worn)");
+        else Patch(cc, "Mesh", [.. mesh.GetParameters().Select(p => p.ParameterType)], prefix: nameof(MeshPrefix));
+        if (live is null) lines.Add("MISSING CharacterRenderer+Live");
+        else
+        {
+            Patch(cr, "Repose", [live.MakeByRefType(), GameAccess.CharState], prefix: nameof(ReposePrefix), postfix: nameof(ReposePostfix));   // R4 + R6
+            Patch(cr, "PosePortrait", [live.MakeByRefType()], prefix: nameof(PortraitPrefix));   // R5 (an "in" parameter is a by-ref type)
+        }
+        return lines;
+    }
+
+    // ---------------------------------------------------------------- Build (context, R3, F-a)
+    static void BuildPrefix(object __instance, CharacterAppearance c)
+    {
+        t_ctx = null;
+        if (!Leaf.On) return;
+        try
+        {
+            var messages = (List<string>?)GameAccess.ContentMessages.GetValue(__instance);
+            t_ctx = new BuildContext { Look = c, MessagesBefore = messages?.Count ?? 0 };
+            Interlocked.Increment(ref s_builds);
+        }
+        catch (Exception e) { Leaf.Exception("Build prefix", e); }
+    }
+
+    static void BuildPostfix(object __instance, object? __result)
+    {
+        var ctx = t_ctx;
+        if (ctx is null || !Leaf.On) return;
+        try
+        {
+            if (!ctx.BodyRigSeen) { Leaf.LogRule("R1 silent", Strings.Get("log.r1_silent")); return; }
+            if (ctx.Ext is not { } ext || __result is null) return;
+            Interlocked.Increment(ref s_extBuilds);
+            var rigs = (CharacterRigs)GameAccess.ContentRigs.GetValue(__instance)!;
+
+            // R3: the posture layers were compiled on the 30-bone setup rig; re-resolve them by name on the extended rig.
+            var fixedList = GameAccess.AssetFixed(__result);
+            int total = fixedList.Count, done = 0;
+            for (int i = fixedList.Count - 1; i >= 0; i--)
+            {
+                var (def, time) = fixedList[i];
+                string? name = null;
+                foreach (var n in (string[])["postures", "neck set", "shoulder set"])
+                    if (ReferenceEquals(ext.Body.Layer(rigs.Database, n), def)) { name = n; break; }
+                if (name is not null && ext.Rig.Layer(rigs.Database, name) is { } mine) { fixedList[i] = (mine, time); done++; }
+                else fixedList.RemoveAt(i);   // a layer we cannot re-resolve would index Tracks[30..] (the crash trap): dropped, logged
+            }
+            Leaf.LogRule("R3", Strings.Format("log.r3", done, total, ctx.WornName));
+
+            // the look's pack / weapon colliders (LookColliders: once per asset; the drivers take them in the Repose postfix)
+            try { LookColliders.Build(__result, ctx.Look, rigs, ext, ctx.BodySkelPath); }
+            catch (Exception e) { Leaf.Exception("look colliders", e); }
+
+            // R4 early: pad the asset's shape now as well (the Repose prefix keeps it padded when the build reshapes it).
+            if (GameAccess.AssetShape(__result) is { } shape && shape.BoneSize.Length < ext.Rig.BoneCount)
+                GameAccess.AssetShape(__result) = RigStore.Padded(shape, ext.Rig.BoneCount);
+
+            // R2 must have fired for the worn mesh; F-a: no "dropped" warning for the rig mesh.
+            if (ctx.Swaps < ext.Segments.Length + ext.Beads.Length) Leaf.LogRule("R2 silent", Strings.Format("log.r2_silent", ctx.WornName));
+            else Leaf.LogRule("R2", Strings.Format("log.r2", ctx.WornName, string.Join(" + ", ext.Segments.Select(sg => Path.GetFileName(sg.RigMeshPath)).Concat(ext.Beads.Select(b => Path.GetFileName(b.RigMeshPath)))),
+                ext.Rig.BoneCount, ctx.Reduced, ext.Nb));
+            var messages = (List<string>?)GameAccess.ContentMessages.GetValue(__instance);
+            foreach (var stem in ext.Segments.Select(sg => Path.GetFileName(sg.RigMeshPath)).Concat(ext.Beads.Select(b => Path.GetFileName(b.RigMeshPath))))
+            {
+                string? dropped = null;
+                if (messages is not null)
+                    for (int i = Math.Min(ctx.MessagesBefore, messages.Count); i < messages.Count; i++)
+                        if (messages[i].Contains("dropped", StringComparison.OrdinalIgnoreCase) && messages[i].Contains(stem, StringComparison.OrdinalIgnoreCase)) dropped = messages[i];
+                Leaf.LogRule("F-a", dropped is null ? Strings.Format("log.fa_pass", stem) : Strings.Format("log.fa_fail", dropped));
+            }
+        }
+        catch (Exception e) { Leaf.Exception("Build postfix", e); }
+    }
+
+    static Exception? BuildFinalizer(Exception? __exception)
+    {
+        t_ctx = null;
+        return __exception;
+    }
+
+    // ---------------------------------------------------------------- R1: the extended rig
+    static void BodyRigPostfix(object __instance, CharacterAppearance c, string bodyPath, ref SkeletonRig? __result)
+    {
+        var ctx = t_ctx;
+        if (ctx is null || !Leaf.On) return;
+        ctx.BodyRigSeen = true;
+        if (__result is null || !ReferenceEquals(ctx.Look, c)) return;
+        try
+        {
+            var rigs = (CharacterRigs)GameAccess.ContentRigs.GetValue(__instance)!;
+            string? skelName = rigs.BodySkeletonName(bodyPath);
+            string? skelPath = skelName is null ? null : rigs.Find(skelName);
+            if (skelName is null || skelPath is null) { Leaf.LogRule("R1 skip", Strings.Format("log.rig_skip", bodyPath, $"body skeleton not found ({skelName ?? "?"})")); return; }
+            // G5, ChainRig.cpp AnalyseCloth: animals do not fit the human body model. Every humanoid race uses a male / female skeleton; a "dog"
+            // body (bulls passed the old name test) or a skeleton without "male" in its name is skipped.
+            if (ClothDecide.IsAnimal(bodyPath, skelName))
+            { Leaf.LogRule("R1 animal", Strings.Format("log.rig_skip", bodyPath, $"animal body (skeleton {skelName}): no cloth, as in the plugin")); return; }
+            // Every worn part on the body's skeleton, chosen the plugin's way (ClothDecide); garments first, packs after (the bone budget).
+            var picked = new List<(CharacterPart Part, string WornPath, ClothChoice Choice)>();
+            foreach (var part in c.Parts)
+            {
+                if (part.Mode != AttachMode.SharedSkeleton) continue;
+                string? wornPath = rigs.FindMesh(part.Mesh);
+                var choice = ClothDecide.Of(part, wornPath, __result, skelName);
+                if (choice.Kind == ClothKind.Skip || wornPath is null) continue;
+                if (picked.Any(p => string.Equals(Path.GetFileName(p.WornPath), Path.GetFileName(wornPath), StringComparison.OrdinalIgnoreCase))) continue;   // one rig per mesh
+                picked.Add((part, wornPath, choice));
+            }
+            if (picked.Count == 0 && BeadProvider is null) return;
+            picked = [.. picked.OrderBy(p => p.Choice.Kind switch { ClothKind.Cape => 0, ClothKind.Cloth => 0, ClothKind.Head => 1, _ => 2 })];   // stable: garments (hand rigs too), head tails, packs
+            if (picked.Count > Garments.MaxPerLook) { Leaf.LogRule("garment cap", Strings.Format("log.garment_cap", picked.Count, Garments.MaxPerLook)); picked.RemoveRange(Garments.MaxPerLook, picked.Count - Garments.MaxPerLook); }
+            var cloths = new List<ClothRig>(); var names = new List<string>(); var budget = new List<string>();
+            var beadSpecs = new List<BeadSpec>();
+            int used = __result.BoneCount;
+            bool beadsAsked = false;
+            var bodyRig = __result;   // a ref parameter cannot be used in the local function (and the hand rig's body)
+            void AskBeads()
+            {   // WP-F's bead segments, budgeted after the garments and head tails, before the packs
+                if (beadsAsked) return;
+                beadsAsked = true;
+                if (BeadProvider is null) return;
+                IReadOnlyList<BeadSpec> specs;
+                try { specs = BeadProvider(c, rigs, bodyRig, skelName) ?? []; }
+                catch (Exception e) { Leaf.Exception("bead provider", e); return; }
+                foreach (var bs in specs)
+                {
+                    if (used + bs.Bones.Length > Leaf.MaxBones)
+                    {
+                        budget.Add($"{bs.WornName} {bs.Bones.Length} OVER");
+                        Leaf.LogRule("bone budget", Strings.Format("log.budget_over", bs.WornName, bs.Bones.Length, used, Leaf.MaxBones));
+                        continue;
+                    }
+                    used += bs.Bones.Length;
+                    beadSpecs.Add(bs); names.Add(bs.WornName); budget.Add($"{bs.Kind} beads {bs.Bones.Length}");
+                }
+            }
+            foreach (var (part, wornPath, choice) in picked)
+            {
+                if (choice.Kind == ClothKind.Pack) AskBeads();
+                if (choice.Kind == ClothKind.Cape)
+                {   // a leaf.json hand rig: a manual segment (HandRig), budgeted like the garments; refused -> the auto-rig stands in (logged)
+                    if (choice.RigMesh is { } rm && rigs.FindMesh(rm) is { } rmPath && HandRig.Spec(Path.GetFileName(wornPath), rmPath, bodyRig, skelName, out string hwhy) is { } hs)
+                    {
+                        if (used + hs.Bones.Length > Leaf.MaxBones)
+                        {
+                            budget.Add($"{hs.WornName} (hand rig) {hs.Bones.Length} OVER");
+                            Leaf.LogRule("bone budget", Strings.Format("log.budget_over", hs.WornName + " (hand rig)", hs.Bones.Length, used, Leaf.MaxBones));
+                            continue;
+                        }
+                        used += hs.Bones.Length;
+                        beadSpecs.Add(hs); names.Add(hs.WornName); budget.Add($"{hs.WornName} (hand rig) {hs.Bones.Length}");
+                        continue;
+                    }
+                    Leaf.LogRule("hand rig refused", Strings.Format("log.rig_skip", Path.GetFileName(wornPath), "hand rig: " + (choice.RigMesh is null ? "no rig_mesh" : "not loaded") + "; the auto-rig stands in"));
+                }
+                if (choice.Kind == ClothKind.Head && !RigStore.HeadKindReady)
+                {   // the gate is ready; the tail rig needs leafcore's rig kind head (WP-0, LEAF c98059c): until then the item stays Kenshi's
+                    Leaf.LogRule("head tails waiting", Strings.Format("log.rig_skip", Path.GetFileName(wornPath), "head tails: this leafcore has no rig kind head yet"));
+                    continue;
+                }
+                if (RigStore.Cloth(wornPath, skelName, skelPath, RigStore.KindOf(choice.Kind), choice.Class, choice.Material) is not { } cloth) continue;
+                if (used + cloth.Nc > Leaf.MaxBones)
+                {   // the extended rig holds at most 255 skin matrices: a garment that does not fit keeps Kenshi's still mesh (logged)
+                    budget.Add($"{cloth.WornName} {cloth.Nc} OVER");
+                    Leaf.LogRule("bone budget", Strings.Format("log.budget_over", cloth.WornName, cloth.Nc, used, Leaf.MaxBones));
+                    continue;
+                }
+                used += cloth.Nc;
+                cloths.Add(cloth); names.Add(cloth.WornName); budget.Add($"{cloth.WornName} {cloth.Nc}");
+            }
+            AskBeads();
+            Leaf.LogRule("bone budget " + string.Join("+", picked.Select(p => Path.GetFileName(p.WornPath)).Concat(beadSpecs.Select(b => b.WornName))),
+                Strings.Format("log.budget", __result.BoneCount, string.Join(" + ", budget), used, Leaf.MaxBones));
+            if (cloths.Count == 0 && beadSpecs.Count == 0) return;
+            var ext = RigStore.Extended(__result, cloths, beadSpecs);
+            if (ext is null) return;
+            ctx.BodyRig = __result;
+            ctx.Ext = ext;
+            ctx.WornName = string.Join(" + ", names);
+            ctx.BodySkelPath = skelPath;
+            foreach (var sg in ext.Segments) ctx.ByWorn[sg.Cloth.WornName] = sg;
+            foreach (var bsg in ext.Beads) ctx.BeadByWorn[bsg.Spec.WornName] = bsg;
+            __result = ext.Rig;
+            Leaf.LogRule("R1", Strings.Format("log.r1", ctx.WornName, skelName, ext.Nb, ext.Nc, ext.Rig.BoneCount));
+        }
+        catch (Exception e) { Leaf.Exception("BodyRig postfix", e); }
+    }
+
+    // ---------------------------------------------------------------- R2: worn mesh -> rig mesh (and no second copy of the others)
+    static void MeshPrefix(ref string path, ref int? boneCount, bool worn)
+    {
+        var ctx = t_ctx;
+        if (ctx?.Ext is not { } ext || boneCount != ext.Rig.BoneCount) return;
+        try
+        {
+            if (worn && ctx.ByWorn.TryGetValue(Path.GetFileName(path), out var sg))
+            {
+                path = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), at the full count (F-a)
+                ctx.Swaps++;
+            }
+            else if (worn && ctx.BeadByWorn.TryGetValue(Path.GetFileName(path), out var bsg))
+            {
+                path = bsg.RigMeshPath;   // WP-F's strand mesh (shifted when it sits after the garments)
+                ctx.Swaps++;
+            }
+            else
+            {
+                boneCount = ext.Nb;   // the body and other worn meshes weight only body bones: the 30-bone copy Meitou already has
+                ctx.Reduced++;
+            }
+        }
+        catch (Exception e) { Leaf.Exception("Mesh prefix", e); }
+    }
+
+    // ---------------------------------------------------------------- R4 + R6: Repose
+    static void ReposePrefix(object state)
+    {
+        try
+        {
+            var asset = GameAccess.StateAsset(state);
+            if (asset is null) return;
+            var rig = GameAccess.AssetRig(asset);
+            if (GameAccess.AssetShape(asset) is { } shape && shape.BoneSize.Length < rig.BoneCount)
+            {
+                // Derive would read BoneSize[h] past its end for the cloth handles (docs/rig-patch.md 1.3): the crash trap.
+                Interlocked.Increment(ref s_shortHits);
+                GameAccess.AssetShape(asset) = RigStore.Padded(shape, rig.BoneCount);
+                Interlocked.Increment(ref s_padHits);
+            }
+        }
+        catch (Exception e) { Leaf.Exception("Repose prefix", e); }
+    }
+
+    static void ReposePostfix(object __instance, object state)
+    {
+        if (!Leaf.On) return;
+        try
+        {
+            var asset = GameAccess.StateAsset(state);
+            if (asset is null) return;
+            var rig = GameAccess.AssetRig(asset);
+            var world = GameAccess.StateWorld(state);
+            if (RigStore.ByRig.TryGetValue(rig, out var ext))
+            {
+                Interlocked.Increment(ref s_reposes);
+                var bones = GameAccess.StateBones(state); var previous = GameAccess.StatePrevious(state);
+                // WP-B's gate (States.Gate: leafcore leaf_attach_* / leaf_lod_*, cached per CharState per frame): simulate / freeze / hide / reset
+                var gate = States.Gate(state);
+                if (gate.Action == ClothAction.Reset) ClothTable.Drop(state);
+                if (gate.Action != ClothAction.Hide && ext.Segments.Length > 0)   // Hide: nothing written, Meitou's still mesh; no drivers made
+                {
+                    var drivers = ClothTable.For(state, asset, ext, () => KeyOf(__instance, state));
+                    LookColliders.Apply(asset, drivers);   // pack / weapon capsules (ClothOverPacks / ClothOverWeapons), set once per driver and switch change
+                    foreach (var cc in drivers)
+                    {
+                        if (cc is null) continue;
+                        if (gate.Action == ClothAction.Freeze) cc.Hold(bones, keepGap: gate.Rule == Rule.RateSkip);   // a rate skip carries its time
+                        else cc.Step(bones, previous, world, gate.DtScale);
+                        if (cc.Written > 0) Interlocked.Increment(ref s_written);
+                    }
+                }
+                foreach (var bsg in ext.Beads)
+                {
+                    var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : BeadStep;   // hand-rig capes: the cape step (not ported yet); beads: WP-F's
+                    if (step is null) continue;
+                    try { step(state, asset, ext, bsg, bones, previous, world); }
+                    catch (Exception e) { Leaf.Exception(bsg.Spec.Kind + " step", e); }
+                }
+            }
+            else ClothTable.Drop(state);
+
+            // the chest spring: any rig with the female chest bones (body handles; independent of the cloth)
+            if (ChestConfig.On && ChestRig.Of(rig) is { } chestRig)
+                ChestChar.For(state, asset, chestRig)?.Step(GameAccess.StateBones(state), GameAccess.StatePrevious(state), world,
+                    GameAccess.StatePosedRagdoll(state) is not null);
+            else ChestChar.Drop(state);
+        }
+        catch (Exception e) { Leaf.Exception("Repose postfix", e); }
+    }
+
+    /// <summary>The renderer's key for a state (reverse lookup in its _states; only when a driver is made).</summary>
+    static long KeyOf(object renderer, object state)
+    {
+        try
+        {
+            foreach (System.Collections.DictionaryEntry e in GameAccess.RendererStates(renderer))
+                if (ReferenceEquals(e.Value, state)) return (long)e.Key;
+        }
+        catch (Exception e) { Leaf.Exception("state key", e); }
+        return long.MinValue;
+    }
+
+    // ---------------------------------------------------------------- R5: the portrait pose
+    static void PortraitPrefix(object[] __args)
+    {
+        try
+        {
+            if (s_liveAsset is null || __args.Length == 0 || __args[0] is null) return;
+            var asset = s_liveAsset.GetValue(__args[0]);
+            if (asset is null) return;
+            var rig = GameAccess.AssetRig(asset);
+            if (GameAccess.AssetShape(asset) is { } shape && shape.BoneSize.Length < rig.BoneCount)
+            {
+                GameAccess.AssetShape(asset) = RigStore.Padded(shape, rig.BoneCount);
+                Interlocked.Increment(ref s_portraitPads);
+            }
+        }
+        catch (Exception e) { Leaf.Exception("PosePortrait prefix", e); }
+    }
+}
+
+/// <summary>Per-garment overrides and the look's caps. WHICH parts LEAF drives is ClothDecide's (the plugin's choice, 2026-11-17): every loose
+/// garment, backpacks in pack mode (strap tassels). The PZA Drifter's Poncho keeps its own rig params / tuning here (its RE_Kenshi hand rig has
+/// no Meitou solver; the auto-rig stands in).</summary>
+public static class Garments
+{
+    /// <summary>Most LEAF garments in one look (each adds its own cloth bones to the rig; the 255-bone budget is the real cap, R1).</summary>
+    public const int MaxPerLook = 8;
+
+    static readonly HashSet<string> s_worn = new(StringComparer.OrdinalIgnoreCase)
+    {
+        PonchoWatchSystem.PonchoWornMesh, PonchoWatchSystem.PonchoWornMeshFemale,
+    };
+
+    public static bool IsLeaf(string? fcsPath) => s_worn.Contains(PonchoWatchSystem.BareName(fcsPath));
+
+
+    /// <summary>Backpack tassels on / off (Settings > Mods, read on the render thread).</summary>
+    public static volatile bool Backpacks = true;
+
+    /// <summary>Head tails on / off (HeadTails, default on; the settings page sets it once WP-I adds it; LEAF.ini HeadTails=0 also turns it off).</summary>
+    public static volatile bool HeadTails = true;
+
+    public static string List => "every loose garment the plugin would rig (ClothDecide; own overrides for " + string.Join(", ", s_worn.Order(StringComparer.Ordinal)) + "), backpacks (strap tassels)";
+
+    /// <summary>Loose height for the poncho's auto-rig (model units above the pelvis). The auto-rig counts a vertex as loose only below
+    /// pelvis + fromY (AutoRig.h, LEAF.ini default 0): a shoulder poncho cut short then has 8.7% cloth vertices (only its strips move). At 6:
+    /// 56.5% (108 cloth bones), against the hand rig's 51% (user's choice A, 2026-11-15). 5 since 2026-11-16 (user: the front "hangs too
+    /// much, shoots out too much, you'd trip on it"): 99 cloth bones, the side panel's standing sag 0.30 -> 0.08 units in the sweep.</summary>
+    public const float PonchoFromY = 5f;
+
+    /// <summary>The poncho's own feel over LEAF.ini's (2026-11-16, same complaint): the hem may lift at most 40 deg from hanging (was 70: every
+    /// hem rode that cap at a run / stop / turn, "shooting out" nearly flat). Leafcore sweep (the poncho front sweep):
+    /// max hem lift moving 65-70 -> 44-52 deg.
+    /// Hold 0 again since 2026-11-17 (user, 02:01 clip: "the back ... sorta pinned and can barely get lift/flutter"): the 0.03 shape hold of
+    /// 11-16 pulls EVERY cloth bone of the rig (one tuning per rig, back grid included) toward its rest shape each step; the back's mean lift
+    /// while running fell 44 -> 6 deg. Without it: 35 deg, the front's peak stays capped at 41 (liked build 47)
+    /// (the poncho back sweep of 2026-11-17).</summary>
+    public const float PonchoMaxLiftDeg = 40f, PonchoHold = 0f;
+
+    /// <summary>A garment's own tuning over LEAF.ini's; returns what changed (null: nothing).</summary>
+    public static string? TuningOverride(string wornName, ref Native.LeafTuning t)
+    {
+        if (!s_worn.Contains(PonchoWatchSystem.BareName(wornName))) return null;
+        string was = string.Format(System.Globalization.CultureInfo.InvariantCulture, "maxLiftDeg {0} -> {1}, hold {2} -> {3}", t.MaxLiftDeg, PonchoMaxLiftDeg, t.Hold, PonchoHold);
+        t.MaxLiftDeg = PonchoMaxLiftDeg;
+        t.Hold = PonchoHold;
+        return was + " (the poncho: a calmer front)";
+    }
+
+    /// <summary>A garment's own rig params over LEAF.ini's; returns what changed (null: nothing).</summary>
+    public static string? ParamOverride(string wornName, ref Native.LeafRigParams p)
+    {
+        if (!s_worn.Contains(PonchoWatchSystem.BareName(wornName))) return null;
+        float was = p.FromY;
+        p.FromY = PonchoFromY;
+        return string.Format(System.Globalization.CultureInfo.InvariantCulture, "fromY {0} -> {1} (a shoulder garment: cloth from the chest down)", was, PonchoFromY);
+    }
+}

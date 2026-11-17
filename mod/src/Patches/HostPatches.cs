@@ -1,0 +1,141 @@
+// LEAF for Meitou. Author: PZA. Licence: GPLv3 or later.
+// The host side: the cloth clock and the 5 s line from the draw-list fill (render thread, once a frame, before the pose workers start), and the
+// dev console's leaf-dump command (the agent channel's --control-dir runs console commands, so the bench reaches it; docs/agent-playtest.md).
+using HarmonyLib;
+using Meitou.Game.DevTools;
+using Meitou.Game.Host;
+using PZA.LEAF.Meitou.Cloth;
+using PZA.LEAF.Meitou.Game;
+
+namespace PZA.LEAF.Meitou.Patches;
+
+public static class HostPatches
+{
+    static object? s_host;               // the GameHost seen last (for the console reply and the dump's tick)
+    static bool s_registered;
+    static readonly object s_registerLock = new();
+    public static object? Host => s_host;
+
+    public static List<string> Apply(Harmony h)
+    {
+        var lines = new List<string>();
+        void Patch(Type t, string method, string? prefix, string? postfix)
+        {
+            var target = AccessTools.Method(t, method);
+            if (target is null) { lines.Add($"MISSING {t.Name}.{method}"); return; }
+            h.Patch(target, prefix is null ? null : new HarmonyMethod(AccessTools.Method(typeof(HostPatches), prefix)),
+                postfix is null ? null : new HarmonyMethod(AccessTools.Method(typeof(HostPatches), postfix)));
+            lines.Add($"patched {t.Name}.{method}{(prefix is null ? "" : " prefix")}{(postfix is null ? "" : " postfix")}");
+        }
+        Patch(GameAccess.GameHost, "FillDrawList", nameof(FillPrefix), null);
+        Patch(GameAccess.GameHost, "FillWorldDrawList", nameof(FillPrefix), null);   // the Metal loop's fill
+        Patch(GameAccess.DevConsoleHost, "RegisterConsoleCommands", null, nameof(RegisterPostfix));
+        // The title screen swaps the renderer's source to its own fill (TitleScreen.FillTitleCharacters: the last save's lead and the road fight),
+        // so the fills above never run there and the cloth's clock stood still: the title's poncho was rigged but never moved (user, 2026-11-17).
+        if (AccessTools.TypeByName("Meitou.Game.Title.TitleScreen") is { } title) Patch(title, "FillTitleCharacters", nameof(TitleFillPrefix), null);
+        else lines.Add("MISSING TitleScreen (the title's cloth stays still)");
+        return lines;
+    }
+
+    public static int TitleFills;
+
+    /// <summary>The title's fill (render thread, once a frame, before the pose workers): the cloth runs on real time there (no game runs).</summary>
+    static void TitleFillPrefix(object __instance)
+    {
+        try
+        {
+            if (ClothClock.UpdateTitle()) Leaf.LogRule("title clock", Strings.Get("log.title_clock"));
+            TitleWind.Update(TitleCameraForward(__instance));   // the title's 20 mph wind, screen-right (user 2026-11-17)
+            TitleWind.Tick();   // the title 5 s line
+            Interlocked.Increment(ref TitleFills);
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; }
+            Report.Tick();
+        }
+        catch (Exception e) { Leaf.Exception("title fill prefix", e); }
+    }
+
+    // TitleScreen(GameHost host): the primary constructor's captured parameter, then host.Camera.Forward (read only, cached by reflection).
+    static System.Reflection.FieldInfo? s_titleHost;
+    static System.Reflection.FieldInfo? s_hostCamera;   // GameHost.Camera is an internal FIELD (WorldCamera)
+    static System.Reflection.PropertyInfo? s_cameraForward;
+    static bool s_titleCamFailed;
+
+    static System.Numerics.Vector3? TitleCameraForward(object title)
+    {
+        if (s_titleCamFailed) return null;
+        try
+        {
+            s_titleHost ??= AccessTools.Field(title.GetType(), "<host>P") ?? AccessTools.Field(title.GetType(), "host");
+            var host = s_titleHost?.GetValue(title);
+            if (host is null) { s_titleCamFailed = true; return null; }
+            s_hostCamera ??= AccessTools.Field(host.GetType(), "Camera");
+            var cam = s_hostCamera?.GetValue(host);
+            if (cam is null) return null;
+            s_cameraForward ??= AccessTools.Property(cam.GetType(), "Forward");
+            if (s_cameraForward?.GetValue(cam) is System.Numerics.Vector3 f) return f;
+            s_titleCamFailed = true;
+            return null;
+        }
+        catch (Exception e) { s_titleCamFailed = true; Leaf.Exception("title camera", e); return null; }
+    }
+
+    public static int PhaseResets;
+
+    static void FillPrefix(object __instance)
+    {
+        try
+        {
+            s_host = __instance;
+            if (GameAccess.HostSession(__instance) is WorldSession session)
+            {
+                // While paused, Meitou draws every body between the last two ticks at the alpha the pause froze, a real-time value. The cloth then
+                // gets a body pose that differs run to run, and two tick-identical bench runs diverge (W5, 2026-11-15). Alpha 0 (the public
+                // SimulationClock.ResetPhase, as the duel scenario uses it) makes the drawn pose a tick's own snapshot: the same in every run.
+                // Visible cost: on pausing, characters settle back by under one tick (1/30 s).
+                if (session.Simulation.IsPaused && session.SimulationAlpha != 0)
+                {
+                    session.Simulation.ResetPhase();
+                    Interlocked.Increment(ref PhaseResets);
+                    Leaf.LogRule("phase reset", Strings.Get("log.phase_reset"));
+                }
+                ClothClock.Update(session);
+                States.HostTick(__instance, session);   // WP-B: the state rules' once-a-frame host work
+                Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
+            }
+            if (!s_registered && GameAccess.HostDevConsoleHost(__instance) is { } dch && GameAccess.ConsoleHostRegistered(dch)) Register(dch);
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; }
+            Report.Tick();
+        }
+        catch (Exception e) { Leaf.Exception("draw-list fill prefix", e); }
+    }
+
+    static void RegisterPostfix(object __instance)
+    {
+        try { Register(__instance); }
+        catch (Exception e) { Leaf.Exception("console registration", e); }
+    }
+
+    static void Register(object devConsoleHost)
+    {
+        lock (s_registerLock)
+        {
+            if (s_registered) return;
+            if (GameAccess.ConsoleHostConsole(devConsoleHost) is not DevConsole con) return;
+            con.Register(new ConsoleCommand(LeafDump.Name, LeafDump.Usage, LeafDump.Help, (args, c) => LeafDump.Run(args, c)));
+            s_registered = true;
+            Leaf.Log(Strings.Format("log.console", LeafDump.Name));
+        }
+    }
+
+    /// <summary>The JSON reply for the agent channel (AgentChannel.ControlData); without a channel the console prints it.</summary>
+    public static void Reply(DevConsole con, string json, string summary)
+    {
+        object? channel = s_host is null ? null : GameAccess.HostAgentChannel(s_host);
+        if (channel is not null && GameAccess.ChannelControlDir(channel) is not null)
+        {
+            GameAccess.ChannelControlData(channel) = json;
+            con.Print(summary);
+        }
+        else con.Print(summary + " " + json);
+    }
+}
