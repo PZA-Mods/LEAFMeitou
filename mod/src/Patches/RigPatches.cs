@@ -46,7 +46,11 @@ public static class RigPatches
     public static BeadStepFn? CapeStep = CapeChar.StepFn;
 
     static FieldInfo? s_liveAsset;   // CharacterRenderer+Live.Asset, for the portrait prefix (boxed by Harmony's __args)
-    static int s_builds, s_extBuilds, s_padHits, s_shortHits, s_portraitPads, s_reposes, s_written;
+    static int s_builds, s_extBuilds, s_padHits, s_shortHits, s_portraitPads, s_reposes, s_written, s_swayPads;
+    /// <summary>R7 (0.5.3): shapes padded before Meitou 0.22's HangSways / AddSwayColliders (0 on 0.20 / 0.21, where they don't exist).</summary>
+    public static int SwayPads => s_swayPads;
+    /// <summary>R7's targets found on this Meitou (0.22+: 2).</summary>
+    public static int SwayTargets { get; private set; }
     public static int Builds => s_builds;
     public static int ExtBuilds => s_extBuilds;
     public static int PadHits => s_padHits;
@@ -86,6 +90,20 @@ public static class RigPatches
         s_meshHasSway = mesh?.GetParameters().Length == 10;
         if (mesh is null) lines.Add("MISSING CharacterContent.Mesh(path, boneCount, ..., worn)");
         else Patch(cc, "Mesh", [.. mesh.GetParameters().Select(p => p.ParameterType)], prefix: nameof(MeshPrefix));
+        // R7 (0.5.3, Meitou 0.22's gear sway): Build calls HangSways(asset, rig) and AddSwayColliders(asset, rig) after AddItemParts, and with a
+        // non-skinned sway point (a weapon at the hip or back) they pose the rig with asset.Shape, whose BoneSize is the body's 30 entries while the
+        // extended rig has the cloth handles too: IndexOutOfRange in Build (docs/rig-patch.md, bench 2026-11-18). Pad the shape before each.
+        // Not there on 0.20.1 / 0.21.0: nothing to patch.
+        SwayTargets = 0;
+        foreach (var name in new[] { "HangSways", "AddSwayColliders" })
+        {
+            var sway = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == name && m.GetParameters() is { Length: 2 } ps
+                && ps[0].Name == "asset" && ps[1].Name == "rig" && ps[1].ParameterType == typeof(SkeletonRig));
+            if (sway is null) { lines.Add($"absent {cc.Name}.{name} (Meitou before 0.22: no gear sway, nothing to pad)"); continue; }
+            h.Patch(sway, M(nameof(SwayPrefix)));
+            SwayTargets++;
+            lines.Add($"patched {cc.Name}.{name}({string.Join(", ", sway.GetParameters().Select(p => p.ParameterType.Name))}) prefix (R7)");
+        }
         if (live is null) lines.Add("MISSING CharacterRenderer+Live");
         else
         {
@@ -312,6 +330,24 @@ public static class RigPatches
             }
         }
         catch (Exception e) { Leaf.Exception("Mesh prefix", e); }
+    }
+
+    // ---------------------------------------------------------------- R7: Meitou 0.22's HangSways / AddSwayColliders (inside Build)
+    static void SwayPrefix(object asset, SkeletonRig rig)
+    {
+        try
+        {
+            if (asset is null || rig is null) return;
+            var shape = GameAccess.AssetShape(asset);
+            var padded = RigStore.PadFor(shape, rig.BoneCount);
+            if (!ReferenceEquals(padded, shape) && shape is not null)
+            {
+                GameAccess.AssetShape(asset) = padded;
+                int n = Interlocked.Increment(ref s_swayPads);
+                Leaf.LogRule("sway pad", Strings.Format("log.sway_pad", shape.BoneSize.Length, rig.BoneCount, n));
+            }
+        }
+        catch (Exception e) { Leaf.Exception("sway prefix", e); }
     }
 
     // ---------------------------------------------------------------- R4 + R6: Repose

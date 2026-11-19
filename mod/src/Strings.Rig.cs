@@ -52,6 +52,7 @@ public static partial class Strings
         t.Add("log.wind_five", "LEAF wind 5s: in-game provider {0}; steps fed {1} (non-zero {2}); last push {3} units/s^2");
         t.Add("log.hand_rig", "LEAF hand rig for {0}: {1}");
         t.Add("log.cape_refused", "LEAF {0} {1}: hand-rig cape refused: {2}");
+        t.Add("log.sway_pad", "LEAF shape: padded {0} -> {1} bones before Meitou's gear sway (HangSways / AddSwayColliders); {2} so far");
         t.Add("dump.no_cape", "leaf-dump --pose: no hand-rig cape is live");
         t.Add("dump.pose", "leaf-dump: {0} body pose file(s) (.lpr, for the LEAF Sandbox's PoseFile=): {1}");
         t.Add("log.pose_written", "LEAF {0}: body pose recording, {1} samples -> {2}");

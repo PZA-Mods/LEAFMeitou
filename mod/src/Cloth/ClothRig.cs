@@ -398,6 +398,11 @@ public static class RigStore
     /// <summary>A body shape padded to the rig's handle count (size and positional size 1 for the extra handles, docs/rig-patch.md 1.7.4).</summary>
     static readonly ConditionalWeakTable<BodyShapeData, ConcurrentDictionary<int, BodyShapeData>> s_padded = new();
 
+    /// <summary>R7 (0.5.3): the shape a pose of a count-handle rig can read: the same one when long enough, else padded (null stays null:
+    /// Meitou poses without a shape then).</summary>
+    public static BodyShapeData? PadFor(BodyShapeData? shape, int count) =>
+        shape is not null && (shape.BoneSize.Length < count || shape.PositionalSize.Length < count) ? Padded(shape, count) : shape;
+
     public static BodyShapeData Padded(BodyShapeData shape, int count)
     {
         var byCount = s_padded.GetValue(shape, _ => new ConcurrentDictionary<int, BodyShapeData>());
