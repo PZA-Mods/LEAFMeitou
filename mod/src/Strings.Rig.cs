@@ -52,7 +52,14 @@ public static partial class Strings
         t.Add("log.wind_five", "LEAF wind 5s: in-game provider {0}; steps fed {1} (non-zero {2}); last push {3} units/s^2");
         t.Add("log.hand_rig", "LEAF hand rig for {0}: {1}");
         t.Add("log.cape_refused", "LEAF {0} {1}: hand-rig cape refused: {2}");
+        t.Add("dump.no_cape", "leaf-dump --pose: no hand-rig cape is live");
+        t.Add("dump.pose", "leaf-dump: {0} body pose file(s) (.lpr, for the LEAF Sandbox's PoseFile=): {1}");
+        t.Add("log.pose_written", "LEAF {0}: body pose recording, {1} samples -> {2}");
+        t.Add("log.cape_five", "LEAF capes 5s: {0} live; steps {1} (+{2}), wind-fed +{3}, on the title +{4}; refused {5}, off {6}; world wind {7}");
         t.Add("log.cape_up", "LEAF {0} {1}: hand-rig cape up: {2} cape bones, {3} grid(s), {4} chain(s), {5} cells / links, {6} mode");
+        t.Add("log.cape_settings", "LEAF hand-rig cape settings: {0}: drag {1}, gravity {2}, CapeWind {3}, Inertia {4} ({5} s), LegCollision {6}, thigh radius {7}");
+        t.Add("log.cape_rows", "LEAF {0} {1}: hand-rig cape: {2} cloth row(s) mapped by name to a different segment index");
+        t.Add("log.cape_inflate", "LEAF {0} {1}: hand-rig cape yoke inflate {2} (logged, not applied)");
         t.Add("log.rate_catchup", "LEAF {0}: step after LOD rate skips takes {1:0.###} s (above MaxDt {2}, within the plugin's rate cap {3})");
         t.Add("log.nonfinite_out", "LEAF {0}: leafcore returned a non-finite cloth matrix: not written");
     }

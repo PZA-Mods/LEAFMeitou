@@ -7,11 +7,13 @@
 #                          a headless smoke test of the tick system, on a copy of the .NET 11 runtime inside the Meitou release; then the W4
 #                          check (leafcore + the real patch targets + the poncho's rig and the driver glue, tools\check\LeafCheck.cs) and the
 #                          replay of its .lrec through ..\tests\replay_lrec (F-f, offline half: must be bit-exact)
+#   .\build.ps1 -Fuzz      also run the fuzz harness (tests\fuzz); -Check runs it too (2026-11-18)
 #   -MeitouDir <dir>       an unpacked Meitou release (default: MeitouDir in mod\local.props, git-ignored)
 #
 # It installs nothing and never starts Meitou (see INSTALL.md). out\ is git-ignored.
 param(
     [switch]$Check,
+    [switch]$Fuzz,
     [string]$MeitouDir = ""
 )
 $ErrorActionPreference = "Stop"
@@ -109,4 +111,12 @@ if ($Check) {
     if ($LASTEXITCODE -ne 0) { throw "F-f (offline): the check's .lrec did NOT replay bit-exactly ($LASTEXITCODE)" }
     Write-Host "F-f (offline): the check's .lrec replays bit-exactly through the shipped leafcore build"
     Write-Host "RESULT: PASS (all checks)"
+}
+
+# 2026-11-18: the fuzz harness (tests\fuzz, PZA's Meitou UI fuzz kit) on the same Meitou release: -Fuzz runs it, and so does every -Check
+# (a release also needs the mutation check, PZAMeitouUi\fuzz\mutate.py). It never starts the game.
+if ($Fuzz -or $Check) {
+    $fuzzRunner = Join-Path $here "..\..\PZAMeitouUi\fuzz\run_fuzz.ps1"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $fuzzRunner -Repo (Join-Path $here "..") -MeitouDir $MeitouDir
+    if ($LASTEXITCODE -ne 0) { throw "fuzz FAILED ($LASTEXITCODE): report in tests\out\fuzz\fuzz-report.txt" }
 }

@@ -22,7 +22,7 @@ sealed class BuildContext
     public string? BodySkelPath;   // the body skeleton's file (the pack capsules read Spine2's bind z from it)
     public Dictionary<string, Segment> ByWorn = new(StringComparer.OrdinalIgnoreCase);   // worn mesh file name -> its segment (R2)
     public Dictionary<string, BeadSegment> BeadByWorn = new(StringComparer.OrdinalIgnoreCase);   // bead worn mesh (or okr_hidden.mesh) -> its segment (R2)
-    public int Swaps, Reduced;
+    public int Swaps, Reduced, SwayOff, SwayKept;   // SwayOff / SwayKept: Meitou 0.22's gear sway bake taken off a LEAF mesh / a swayed pack kept at the full count
 }
 
 public static class RigPatches
@@ -78,10 +78,12 @@ public static class RigPatches
         Patch(cc, "Build", [typeof(CharacterAppearance)], prefix: nameof(BuildPrefix), postfix: nameof(BuildPostfix), finalizer: nameof(BuildFinalizer));   // R3 (+ context)
         Patch(cc, "BodyRig", [typeof(CharacterAppearance), typeof(string)], postfix: nameof(BodyRigPostfix));   // R1
         // R2: the private Mesh(string path, int? boneCount, float lodScale, bool shadowLevels, LimbHide? limbs, bool close, bool icon, string? partMap,
-        // bool worn) (CharacterContent.cs:646); LimbHide is a nested private record, so the overload is found by its parameter names.
-        var mesh = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == "Mesh" && m.GetParameters() is { Length: 9 } ps
+        // bool worn) (CharacterContent.cs:646, 0.20.1 / 0.21.0); Meitou 0.22 adds a 10th, GearSway.Bake? sway (:684, the optional "Gear sway"
+        // switch bakes a backpack-slot mesh to swing). LimbHide and GearSway are private, so the overload is found by its parameter names.
+        var mesh = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == "Mesh" && m.GetParameters() is { Length: 9 or 10 } ps
             && ps[0].Name == "path" && ps[0].ParameterType == typeof(string) && ps[1].Name == "boneCount" && ps[1].ParameterType == typeof(int?)
-            && ps[8].Name == "worn" && ps[8].ParameterType == typeof(bool));
+            && ps[8].Name == "worn" && ps[8].ParameterType == typeof(bool) && (ps.Length == 9 || ps[9].Name == "sway"));
+        s_meshHasSway = mesh?.GetParameters().Length == 10;
         if (mesh is null) lines.Add("MISSING CharacterContent.Mesh(path, boneCount, ..., worn)");
         else Patch(cc, "Mesh", [.. mesh.GetParameters().Select(p => p.ParameterType)], prefix: nameof(MeshPrefix));
         if (live is null) lines.Add("MISSING CharacterRenderer+Live");
@@ -144,6 +146,8 @@ public static class RigPatches
             if (ctx.Swaps < ext.Segments.Length + ext.Beads.Length) Leaf.LogRule("R2 silent", Strings.Format("log.r2_silent", ctx.WornName));
             else Leaf.LogRule("R2", Strings.Format("log.r2", ctx.WornName, string.Join(" + ", ext.Segments.Select(sg => Path.GetFileName(sg.RigMeshPath)).Concat(ext.Beads.Select(b => Path.GetFileName(b.RigMeshPath)))),
                 ext.Rig.BoneCount, ctx.Reduced, ext.Nb));
+            if (ctx.SwayOff + ctx.SwayKept > 0)
+                Leaf.LogRule("R2 sway", $"R2 sway: Meitou's gear sway bake taken off {ctx.SwayOff} LEAF mesh(es), {ctx.SwayKept} swayed pack(s) kept at {ext.Rig.BoneCount} bones");
             var messages = (List<string>?)GameAccess.ContentMessages.GetValue(__instance);
             foreach (var stem in ext.Segments.Select(sg => Path.GetFileName(sg.RigMeshPath)).Concat(ext.Beads.Select(b => Path.GetFileName(b.RigMeshPath))))
             {
@@ -263,6 +267,7 @@ public static class RigPatches
             ctx.Ext = ext;
             ctx.WornName = string.Join(" + ", names);
             ctx.BodySkelPath = skelPath;
+            CapeChar.NoteBodySkel(ext, skelPath);   // the hand-rig cape's palette form needs the body skeleton file
             foreach (var sg in ext.Segments) ctx.ByWorn[sg.Cloth.WornName] = sg;
             foreach (var bsg in ext.Beads) ctx.BeadByWorn[bsg.Spec.WornName] = bsg;
             __result = ext.Rig;
@@ -272,25 +277,37 @@ public static class RigPatches
     }
 
     // ---------------------------------------------------------------- R2: worn mesh -> rig mesh (and no second copy of the others)
-    static void MeshPrefix(ref string path, ref int? boneCount, bool worn)
+    /// <summary>Meitou's Mesh has the 0.22 sway parameter (index 9).</summary>
+    static bool s_meshHasSway;
+
+    // Every argument goes through __args (read and written): Harmony copies __args back after the prefix, so mixing it with ref parameters
+    // could put an old value back.
+    static void MeshPrefix(object?[] __args)
     {
         var ctx = t_ctx;
-        if (ctx?.Ext is not { } ext || boneCount != ext.Rig.BoneCount) return;
+        if (ctx?.Ext is not { } ext || (int?)__args[1] != ext.Rig.BoneCount) return;
         try
         {
+            string path = (string)__args[0]!;
+            bool worn = (bool)__args[8]!;
+            bool sway = s_meshHasSway && __args[9] is not null;
             if (worn && ctx.ByWorn.TryGetValue(Path.GetFileName(path), out var sg))
             {
-                path = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), at the full count (F-a)
+                __args[0] = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), at the full count (F-a)
                 ctx.Swaps++;
+                if (sway) { __args[9] = null; ctx.SwayOff++; }   // LEAF moves this mesh: Meitou's gear sway must not swing it too
             }
             else if (worn && ctx.BeadByWorn.TryGetValue(Path.GetFileName(path), out var bsg))
             {
-                path = bsg.RigMeshPath;   // WP-F's strand mesh (shifted when it sits after the garments)
+                __args[0] = bsg.RigMeshPath;   // WP-F's strand mesh (shifted when it sits after the garments)
                 ctx.Swaps++;
+                if (sway) { __args[9] = null; ctx.SwayOff++; }
             }
+            else if (sway)
+                ctx.SwayKept++;   // a backpack Meitou bakes to swing: its bake is sized for this full count, so it stays as Meitou made it
             else
             {
-                boneCount = ext.Nb;   // the body and other worn meshes weight only body bones: the 30-bone copy Meitou already has
+                __args[1] = (int?)ext.Nb;   // the body and other worn meshes weight only body bones: the 30-bone copy Meitou already has
                 ctx.Reduced++;
             }
         }
@@ -344,6 +361,7 @@ public static class RigPatches
                         if (cc.Written > 0) Interlocked.Increment(ref s_written);
                     }
                 }
+                if (ext.Beads.Length > 0) { var rend = __instance; CapeChar.KeyOfState = st => KeyOf(rend, st); }   // the hand-rig cape's c:slot.gen id
                 foreach (var bsg in ext.Beads)
                 {
                     var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : BeadStep;   // hand-rig capes: the cape step (not ported yet); beads: WP-F's

@@ -1,17 +1,17 @@
 // LEAF for Meitou. Author: PZA. Licence: GPLv3 or later.
-// The hand-rigged cape on a wearer (the Drifter's Poncho's leaf.json rig_mesh; user 2026-11-17: "Yes, port the hand rig"): one leafcore
-// cape (leaf_cape_*, LEAF's CapeStep.h = the plugin's UpdateCape maths, bit for bit) per wearer and cape segment. Each frame, in the Repose
-// postfix (RigPatches.CapeStep): the wearer's pose -> leaf_cape_in (the body bones posed now in the cape mesh's frame = the model frame, the
-// shoulder line / pelvis / neck in scene space, the wind, the gear, the pack / weapon capsules) -> leaf_cape_step -> the cells' and links'
-// mesh transforms -> skin matrices at the segment's handles (inverse bind of the extended rig x the posed transform).
-// Scene space: the world, re-based near the wearer (as ClothChar) for float precision; wpm = the node's uniform scale.
-// Not yet: the body capsules (leaf_body_caps, asked of WP-0: UseCaps 0 until then), the coat measure (Coat -1), the yoke inflate (Inflate is
-// logged, not applied), the in-game world wind (WP-C; WorldWind hook). Every rule logs; a fault or non-finite output turns this wearer off.
-using System.Collections.Concurrent;
+// The hand-rigged cape on a wearer (the Drifter's Poncho's leaf.json rig_mesh; user 2026-11-17: "Yes, port the hand rig"): one leafcore cape
+// in the palette form (leafcore ABI 15, WP-0 105d502: leaf_cape_*_palette over LEAF's CapeStep.h = the plugin's UpdateCape maths) per wearer
+// and cape segment. Inside leafcore: the cape's body bones from the skin matrices, the shoulder line / pelvis / neck, the body capsules (the
+// plugin's BuildBodyCapsules), the yoke, the pack / weapon capsules posed by their bones, the ground, the Inertia fade, the gear fit. Here:
+// the scene frame (the world, re-based near the wearer), the settings (the user's LEAF.ini copy at the page's Liveliness, as the plugin
+// folds it), the wind (the title's, or WP-C's world wind), the extra capsules (LookColliders) and the cloth rows written at the segment's
+// handles. Body rows are never written back (Meitou's body pose stays the game's).
+// Not yet: the coat measure (Coat -1, the hull fit), the bulk numbers (BulkFromWeight: 0 = bare), the terrain height (NaN = the feet).
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Meitou.Data.Characters;
+using Meitou.Data.Ogre;
 using PZA.LEAF.Meitou.Native;
 
 namespace PZA.LEAF.Meitou.Cloth;
@@ -23,18 +23,19 @@ public sealed unsafe class CapeChar
     public readonly BeadSegment Seg;
     public readonly object Asset;
     public readonly string Id;
+    /// <summary>The renderer's key of the wearer (long.MinValue = unknown); Id is its c:slot.gen text then.</summary>
+    public long Key = long.MinValue;
     readonly CapeHandle _h;
-    readonly int _n;                 // cape bones (the rig skeleton's)
-    readonly int[] _ext;             // cape bone -> extended-rig handle (body by name, cells / links at Seg.Base + k), -1 = none
-    readonly int[] _role;
-    readonly float[] _bind8;         // leaf_cape_bind per cape bone (the "now" of the non-body bones)
-    readonly Matrix4x4[] _invBind;   // per cape bone (cells / links): the extended rig's inverse bind model transform
-    readonly float[] _now, _out;
-    readonly int _hL, _hR, _hPelvis, _hNeck;   // extended-rig body handles (-1 = missing)
-    double _tLast; bool _stepped;
+    readonly int _nb, _nc;
+    readonly int[] _row;             // cloth row k -> extended-rig handle (Seg.Base + the HandRig index of the same bone name)
+    readonly float[] _body, _out;
+    readonly Matrix4x4[] _last;
+    double _tLast; bool _stepped, _wroteOnce;
     Vector3 _origin; bool _haveOrigin;
+    object? _extraKey; bool _extraSet;
+    object? _state;
     public bool Off; public string OffWhy = "";
-    public int Steps, Written, NonFinite, Refused;
+    public int Steps, Written, Refused, Frozen;
     public LeafCapeOut LastOut;
 
     /// <summary>The in-game wind (WP-C): (world position, node scale) -> WORLD wind acceleration, scene units / s^2 (no body share); null = 0.</summary>
@@ -42,18 +43,21 @@ public sealed unsafe class CapeChar
     /// <summary>The per-wearer form (WP-C: the plugin's indoor fade per wearer): (renderer CharState, world position, node scale) -> WORLD
     /// wind acceleration. Used instead of WorldWind when set.</summary>
     public static Func<object, Vector3, float, Vector3>? WorldWindFor;
-    object? _state;
     public static int Live;
+    /// <summary>The 5 s line (Report): all capes' steps, steps fed a non-zero wind push, steps on the title.</summary>
+    public static long TotalSteps, WindSteps, TitleSteps;
 
-    CapeChar(ExtRig ext, BeadSegment seg, object asset, CapeHandle h, int n, int[] map, int[] role, float[] bind8, Matrix4x4[] invBind, string id)
+    CapeChar(ExtRig ext, BeadSegment seg, object asset, CapeHandle h, int nb, int nc, int[] row, string id)
     {
-        Ext = ext; Seg = seg; Asset = asset; _h = h; _n = n; _ext = map; _role = role; _bind8 = bind8; _invBind = invBind; Id = id;
-        _now = new float[n * 8]; _out = new float[n * 14]; _last = new Matrix4x4[n];
-        int H(string name) => ext.Rig.Handle(name) ?? -1;
-        _hL = H("Bip01 L UpperArm"); _hR = H("Bip01 R UpperArm"); _hPelvis = H("Bip01 Pelvis"); _hNeck = H("Bip01 Neck");
+        Ext = ext; Seg = seg; Asset = asset; _h = h; _nb = nb; _nc = nc; _row = row; Id = id;
+        _body = new float[nb * 12]; _out = new float[(nb + nc) * 12]; _last = new Matrix4x4[nc];
         Interlocked.Increment(ref Live);
         FindGrids();
     }
+
+    // the body skeleton file an extended rig was made on (R1 notes it; the check too)
+    static readonly ConditionalWeakTable<ExtRig, string> s_bodySkel = new();
+    public static void NoteBodySkel(ExtRig ext, string? path) { if (!string.IsNullOrEmpty(path)) s_bodySkel.AddOrUpdate(ext, path); }
 
     /// <summary>A cape for one wearer and cape segment (its BeadSpec.Tag is the rig skeleton's path); null with the reason (logged).</summary>
     public static CapeChar? Create(ExtRig ext, BeadSegment seg, object asset, string id)
@@ -61,118 +65,133 @@ public sealed unsafe class CapeChar
         try
         {
             if (seg.Spec.Tag is not string skelPath || !File.Exists(skelPath)) { Leaf.LogRule("cape refused", Strings.Format("log.cape_refused", id, seg.Spec.WornName, "rig skeleton missing")); return null; }
-            byte[] skel = File.ReadAllBytes(skelPath);
+            if (!s_bodySkel.TryGetValue(ext, out var bodyPath) || !File.Exists(bodyPath)) { Leaf.LogRule("cape refused", Strings.Format("log.cape_refused", id, seg.Spec.WornName, "body skeleton file unknown")); return null; }
+            byte[] rig = File.ReadAllBytes(skelPath), body = File.ReadAllBytes(bodyPath);
             nint c;
-            fixed (byte* p = skel) c = LeafCore.leaf_cape_create(p, (nuint)skel.Length, null);
+            fixed (byte* r = rig, b = body) c = LeafCore.leaf_cape_create_palette(r, (nuint)rig.Length, b, (nuint)body.Length);
             if (c == 0) { Leaf.LogRule("cape refused", Strings.Format("log.cape_refused", id, seg.Spec.WornName, LeafCore.LastError())); return null; }
             var h = new CapeHandle(c);
+            int nb, nc;
+            LeafCore.leaf_cape_palette_size(c, &nb, &nc);
+            string? bad = nb != ext.Nb ? $"leafcore's body palette {nb}, the extended rig's {ext.Nb}" : nc != seg.Count ? $"leafcore's cloth rows {nc}, the segment's {seg.Count}" : null;
+            // cloth row k -> the rig bone (by handle) -> its name -> the segment's index of that name
+            var rigNames = OgreSkeletonReader.Read(rig).Bones.ToDictionary(x => (int)x.Handle, x => x.Name);
+            var segIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int k = 0; k < seg.Count; k++) segIndex[seg.Spec.Bones[k].Name] = k;
+            var row = new int[Math.Max(0, nc)];
+            int moved = 0;
+            for (int k = 0; bad is null && k < nc; k++)
+            {
+                int rb = LeafCore.leaf_cape_palette_bone(c, k);
+                if (!rigNames.TryGetValue(rb, out var nm) || !segIndex.TryGetValue(nm, out int sk)) { bad = $"cloth row {k} (rig bone {rb}) not in the segment"; break; }
+                row[k] = seg.Base + sk; if (sk != k) moved++;
+            }
+            if (bad is not null) { h.Dispose(); Leaf.LogRule("cape refused", Strings.Format("log.cape_refused", id, seg.Spec.WornName, bad)); return null; }
+            var ini = Settings(out _);
+            LeafCore.leaf_cape_set_inertia(c, ini.Inertia, ini.InertiaTime);
             var info = new LeafCapeInfo { Size = (uint)sizeof(LeafCapeInfo) };
             LeafCore.leaf_cape_get_info(c, &info);
-            int n = info.Bones;
-            var clothK = new Dictionary<string, int>(StringComparer.Ordinal);
-            for (int k = 0; k < seg.Spec.Bones.Length; k++) clothK[seg.Spec.Bones[k].Name] = k;
-            var map = new int[n]; var role = new int[n]; var bind8 = new float[n * 8]; var inv = new Matrix4x4[n];
-            int cells = 0, unmapped = 0;
-            for (int i = 0; i < n; i++)
-            {
-                string name = LeafCore.Str(LeafCore.leaf_cape_bone_name(c, i));
-                role[i] = LeafCore.leaf_cape_bone_role(c, i);
-                fixed (float* b = &bind8[i * 8]) LeafCore.leaf_cape_bind(c, i, b);
-                map[i] = role[i] == LeafCore.CapeRoleBody ? ext.Rig.Handle(name) ?? -1
-                       : clothK.TryGetValue(name, out int k) ? seg.Base + k : -1;
-                if (role[i] is LeafCore.CapeRoleCell or LeafCore.CapeRoleLink)
-                {
-                    cells++;
-                    if (map[i] < 0) { unmapped++; continue; }
-                    int e = map[i];
-                    var bindModel = Matrix4x4.CreateScale(ext.Rig.BindScale[e]) * Matrix4x4.CreateFromQuaternion(Quaternion.Inverse(ext.Rig.BindRotationInverse[e]))
-                                    * Matrix4x4.CreateTranslation(ext.Rig.BindPosition[e]);
-                    Matrix4x4.Invert(bindModel, out inv[i]);
-                }
-                else if (role[i] == LeafCore.CapeRoleBody && map[i] < 0) unmapped++;
-            }
-            if (unmapped > 0) { h.Dispose(); Leaf.LogRule("cape refused", Strings.Format("log.cape_refused", id, seg.Spec.WornName, $"{unmapped} cape bone(s) not in the extended rig")); return null; }
-            var cc = new CapeChar(ext, seg, asset, h, n, map, role, bind8, inv, id);
-            Leaf.LogRule("cape up", Strings.Format("log.cape_up", id, seg.Spec.WornName, n, info.Grids, info.Chains, cells, info.Body == 1 ? "BODY" : "LOCAL"));
+            var cc = new CapeChar(ext, seg, asset, h, nb, nc, row, id);
+            Leaf.LogRule("cape up", Strings.Format("log.cape_up", id, seg.Spec.WornName, nb + nc, info.Grids, info.Chains, nc, info.Body == 1 ? "BODY" : "LOCAL"));
+            if (moved > 0) Leaf.Log(Strings.Format("log.cape_rows", id, seg.Spec.WornName, moved));
             return cc;
         }
         catch (Exception e) { Leaf.Exception("cape create", e); return null; }
     }
 
-    static LeafCapeParams s_params = LeafCore.DefaultCapeParams();
-    /// <summary>The cape settings in force (LeafCore.DefaultCapeParams until leaf_cape_params_from_ini; Liveliness folded by the host).</summary>
-    public static LeafCapeParams Params { get => s_params; set => s_params = value; }
+    // ---- settings: the user's LEAF.ini copy at the page's Liveliness (as the plugin's CapeParams), re-read on a new LeafLive generation
+    static (int Gen, LeafCapeParams P, LeafCapeIni I)? s_settings;
+    static readonly object s_settingsLock = new();
 
-    /// <summary>One frame. bones / previous: CharState.Bones / Previous (Meitou's skin matrices, model space); world: the character's world.</summary>
-    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, IReadOnlyList<LeafBoneCap>? extra)
+    public static LeafCapeIni Settings(out LeafCapeParams p)
+    {
+        var feel = LeafLive.Current;
+        var s = s_settings;
+        if (s is { } v && v.Gen == feel.Gen) { p = v.P; return v.I; }
+        lock (s_settingsLock)
+        {
+            s = s_settings;
+            if (s is { } v2 && v2.Gen == feel.Gen) { p = v2.P; return v2.I; }
+            var prm = LeafCore.DefaultCapeParams();
+            var ini = new LeafCapeIni { Size = (uint)sizeof(LeafCapeIni), CapeWind = 2.5f, CapeHold = -1, Inertia = 1, InertiaTime = 0.2f, GroundCollision = 1, LegCollision = 1, ThighRadius = 0.62f, BeadLayer = 2 };
+            string why = "Settings.h defaults (no LEAF.ini copy)";
+            if (Leaf.IniFound && !string.IsNullOrEmpty(Leaf.IniCopy) && File.Exists(Leaf.IniCopy))
+            {
+                var tryP = prm; var tryI = ini;
+                int rc;
+                fixed (byte* path = LeafCore.Z(Path.GetFullPath(Leaf.IniCopy))) rc = LeafCore.leaf_cape_params_from_ini(path, Math.Clamp(LevelForCheck ?? feel.Level, 0, 5), &tryP, &tryI);
+                if (rc == LeafCore.Ok) { prm = tryP; ini = tryI; why = $"the LEAF.ini copy at Liveliness {LevelForCheck ?? feel.Level}"; }
+                else why = "Settings.h defaults (leaf_cape_params_from_ini: " + LeafCore.LastError() + ")";
+            }
+            s_settings = (feel.Gen, prm, ini);
+            var inv = CultureInfo.InvariantCulture;
+            Leaf.Log(Strings.Format("log.cape_settings", why, prm.CapeDrag.ToString("0.###", inv), prm.CapeGravity.ToString("0.###", inv), ini.CapeWind.ToString("0.##", inv),
+                ini.Inertia, ini.InertiaTime.ToString("0.##", inv), ini.LegCollision, ini.ThighRadius.ToString("0.##", inv)));
+            p = prm;
+            return ini;
+        }
+    }
+    public static void ResetSettingsForCheck() => s_settings = null;
+    /// <summary>The offline check: a Liveliness other than the page's (null = the page's).</summary>
+    public static int? LevelForCheck;
+
+    /// <summary>One frame. bones / previous: CharState.Bones / Previous (Meitou's skin matrices, model space); world: the character's world.
+    /// extra: the look's pack / weapon capsules (model bind, by bone), set again only when extraKey changes.</summary>
+    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, object? extraKey = null)
     {
         if (Off) return;
         lock (Lock)
         {
+            if (bones.Length < _nb || bones.Length < Seg.Base + _nc) { Refused++; return; }
             if (!Matrix4x4.Decompose(world, out var wsc, out var wrot, out var wtrans) || !float.IsFinite(wtrans.X + wtrans.Y + wtrans.Z + wsc.Y)) { Refused++; return; }
-            float wpm = wsc.Y;
             double t = ClothClock.GameSeconds;
             float dt;
             if (!_stepped) { dt = 0; _tLast = t; }
             else
             {
                 double d = t - _tLast; if (d > 0) _tLast = t; else d = 0;
-                dt = MathF.Min((float)d * (dtScale > 0 && float.IsFinite(dtScale) ? dtScale : 1f), Leaf.MaxDt);
+                dt = MathF.Min((float)d * (dtScale > 0 && float.IsFinite(dtScale) ? dtScale : 1f), Leaf.MaxDt);   // dtScale = WP-B's cloth speed cap
             }
             if (!_haveOrigin || Vector3.Distance(wtrans, _origin) > Leaf.RebaseDistance)
             { _origin = new Vector3(MathF.Round(wtrans.X), MathF.Round(wtrans.Y), MathF.Round(wtrans.Z)); _haveOrigin = true; }
-            var mp = wtrans - _origin;
-            Vector3 ToScene(Vector3 model) => mp + Vector3.Transform(model * wpm, wrot);
+            var p = wtrans - _origin;
 
-            // the body bones posed now, in the cape mesh's frame (= the model frame): bind model x skin
-            Vector3 PosedPos(int h) => Vector3.Transform(Ext.Rig.BindPosition[h], bones[h]);
-            for (int i = 0; i < _n; i++)
+            // the pack / weapon capsules: set again only when the look's set or a switch changed
+            if (!_extraSet || !Equals(_extraKey, extraKey))
             {
-                int o = i * 8;
-                if (_role[i] == LeafCore.CapeRoleBody && _ext[i] is int h and >= 0 && h < bones.Length)
-                {
-                    var bindModel = Matrix4x4.CreateScale(Ext.Rig.BindScale[h]) * Matrix4x4.CreateFromQuaternion(Quaternion.Inverse(Ext.Rig.BindRotationInverse[h]))
-                                    * Matrix4x4.CreateTranslation(Ext.Rig.BindPosition[h]);
-                    var m = bindModel * bones[h];
-                    if (!Matrix4x4.Decompose(m, out var s, out var q, out var p)) { s = Vector3.One; q = Quaternion.Identity; p = m.Translation; }
-                    _now[o] = p.X; _now[o + 1] = p.Y; _now[o + 2] = p.Z; _now[o + 3] = q.W; _now[o + 4] = q.X; _now[o + 5] = q.Y; _now[o + 6] = q.Z; _now[o + 7] = s.Y;
-                }
-                else Array.Copy(_bind8, o, _now, o, 8);
+                _extraKey = extraKey; _extraSet = true;
+                var ex = extra ?? [];
+                int erc;
+                fixed (LeafBoneCap* e = ex) erc = LeafCore.leaf_cape_set_extra_caps(_h.DangerousGetHandle(), ex.Length == 0 ? null : e, ex.Length);
+                if (erc != LeafCore.Ok) Leaf.LogRule("cape extra refused", Strings.Format("log.extra_refused", Id, Seg.Spec.WornName, ex.Length, LeafCore.LastError()));
+                else Leaf.LogRule("cape extra", Strings.Format("log.extra_set", Id, Seg.Spec.WornName, ex.Count(c => c.Kind == LeafCore.BoneCapPack), ex.Count(c => c.Kind == LeafCore.BoneCapWeapon)));
             }
-            var inp = new LeafCapeIn { Size = (uint)sizeof(LeafCapeIn), Dt = dt, Wpm = wpm, Coat = -1, CapeHold = -1, CapeWind = LeafLive.Current.CapeWind, Ground = 1, GroundY = mp.Y };
-            inp.Mp[0] = mp.X; inp.Mp[1] = mp.Y; inp.Mp[2] = mp.Z; inp.Mq[0] = wrot.W; inp.Mq[1] = wrot.X; inp.Mq[2] = wrot.Y; inp.Mq[3] = wrot.Z;
-            void Put(float* dst, Vector3 v) { dst[0] = v.X; dst[1] = v.Y; dst[2] = v.Z; }
-            if (_hL >= 0) { inp.HaveL = 1; Put(inp.LUpper, ToScene(PosedPos(_hL))); }
-            if (_hR >= 0) { inp.HaveR = 1; Put(inp.RUpper, ToScene(PosedPos(_hR))); }
-            if (_hPelvis >= 0 && _hNeck >= 0) { inp.HaveTorso = 1; Put(inp.Pelvis, ToScene(PosedPos(_hPelvis))); Put(inp.Neck, ToScene(PosedPos(_hNeck))); }
-            inp.PackWorn = extra?.Any(c => c.Kind == LeafCore.BoneCapPack) == true ? 1 : 0;
-            // wind: the title's own (TitleWind), else the world's (WP-C), else none
-            Vector3 wind = ClothClock.OnTitle ? TitleWind.Push(t, wpm)
-                         : WorldWindFor is { } wf && _state is not null ? wf(_state, wtrans, wpm)
-                         : WorldWind is { } ww ? ww(wtrans, wpm) : Vector3.Zero;
+            bool pack = extra is not null && extra.Any(c => c.Kind == LeafCore.BoneCapPack);
+
+            // body palette (Numerics, row vectors) -> Ogre rows (12 floats): the transpose, as ClothChar
+            fixed (Matrix4x4* src = bones) fixed (float* dst = _body)
+            {
+                float* s = (float*)src;
+                for (int b = 0; b < _nb; b++) for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) dst[b * 12 + r * 4 + c] = s[b * 16 + c * 4 + r];
+            }
+            var ini = Settings(out var prm);
+            var inp = new LeafCapePaletteIn
+            {
+                Size = (uint)sizeof(LeafCapePaletteIn), Dt = dt, S = wsc.Y, CapeWind = LeafLive.Current.Gen > 0 ? LeafLive.Current.CapeWind : ini.CapeWind, CapeHold = ini.CapeHold, Coat = -1,
+                PackWorn = pack ? 1 : 0, BulkPack = pack ? 1 : 0, Ground = ini.GroundCollision, GroundY = float.NaN, UseCaps = ini.LegCollision,
+                ThighRadius = ini.ThighRadius, BeadLayer = ini.BeadLayer, Clock = (float)t,
+            };
+            inp.P[0] = p.X; inp.P[1] = p.Y; inp.P[2] = p.Z; inp.Q[0] = wrot.W; inp.Q[1] = wrot.X; inp.Q[2] = wrot.Y; inp.Q[3] = wrot.Z;
+            // wind: the title's own (TitleWind), else the world's (WP-C, per wearer with the indoor fade), else none
+            Vector3 wind = ClothClock.OnTitle ? TitleWind.Push(t, wsc.Y)
+                         : WorldWindFor is { } wf && _state is not null ? wf(_state, wtrans, wsc.Y)
+                         : WorldWind is { } ww ? ww(wtrans, wsc.Y) : Vector3.Zero;
             if (!float.IsFinite(wind.X + wind.Y + wind.Z)) wind = Vector3.Zero;
-            Put(inp.Wind, wind);
-            // pack / weapon capsules: bone-anchored (model bind) -> posed by their bone -> scene
-            var ex = stackalloc LeafCapeCap[LeafCore.MaxExtraCaps];
-            int nEx = 0;
-            if (extra is not null)
-                foreach (var c in extra)
-                {
-                    if (nEx >= LeafCore.MaxExtraCaps || c.Bone < 0 || c.Bone >= bones.Length) continue;
-                    var cc = c;
-                    var a = ToScene(Vector3.Transform(new Vector3(cc.A[0], cc.A[1], cc.A[2]), bones[c.Bone]));
-                    var b = ToScene(Vector3.Transform(new Vector3(cc.B[0], cc.B[1], cc.B[2]), bones[c.Bone]));
-                    Put(ex[nEx].A, a); Put(ex[nEx].B, b); ex[nEx].R = c.R * wpm; ex[nEx].Kind = c.Kind; ex[nEx].Base = c.R * wpm; nEx++;
-                }
-            inp.Extra = ex; inp.NExtra = nEx;
-            var outp = new LeafCapeOut { Size = (uint)sizeof(LeafCapeOut) };
-            var prm = s_params;
+            inp.Wind[0] = wind.X; inp.Wind[1] = wind.Y; inp.Wind[2] = wind.Z;
+            bool windFed = wind != Vector3.Zero, onTitle = ClothClock.OnTitle;
+            var info = new LeafCapeOut { Size = (uint)sizeof(LeafCapeOut) };
             int rc;
-            fixed (float* now = _now, ob = _out)
-            {
-                inp.Now = now; inp.NNow = _n;
-                rc = LeafCore.leaf_cape_step(_h.DangerousGetHandle(), &prm, &inp, &outp, ob, _n);
-            }
+            fixed (float* body = _body, o = _out) rc = LeafCore.leaf_cape_step_palette(_h.DangerousGetHandle(), &prm, body, _nb, &inp, o, _nb + _nc, &info);
             if (rc != LeafCore.Ok)
             {
                 Refused++;
@@ -180,35 +199,98 @@ public sealed unsafe class CapeChar
                 if (rc == LeafCore.EFaulted) { Off = true; OffWhy = "fault"; Leaf.Fault(Id, "cape: " + LeafCore.LastError()); }
                 return;
             }
-            LastOut = outp;
-            _stepped = true; Steps++;
-            // cells and links: mesh p3 + q4 -> skin = inverse bind model x posed
-            for (int i = 0; i < _n; i++)
+            if (PoseArmed) RecordPose(bones, t, wtrans, wrot);
+            LastOut = info; _stepped = true; Steps++;
+            Interlocked.Increment(ref TotalSteps); if (windFed) Interlocked.Increment(ref WindSteps); if (onTitle) Interlocked.Increment(ref TitleSteps);
+            if (info.Inflate > 1.0001f) Leaf.LogRule("cape inflate", Strings.Format("log.cape_inflate", Id, Seg.Spec.WornName, info.Inflate.ToString("0.###", CultureInfo.InvariantCulture)));
+            // the cloth rows (Ogre rows) -> Numerics skin matrices at the segment's handles
+            for (int k = 0; k < _nc; k++)
             {
-                if (_role[i] is not (LeafCore.CapeRoleCell or LeafCore.CapeRoleLink) || _ext[i] < 0 || _ext[i] >= bones.Length) continue;
-                int e = _ext[i];
-                int o = i * 14;
-                var p = new Vector3(_out[o], _out[o + 1], _out[o + 2]);
-                var q = new Quaternion(_out[o + 4], _out[o + 5], _out[o + 6], _out[o + 3]);
-                if (!float.IsFinite(p.X + p.Y + p.Z + q.X + q.Y + q.Z + q.W)) { NonFinite++; Off = true; OffWhy = "non-finite cape output"; Leaf.Fault(Id, OffWhy); return; }
-                var skin = _invBind[i] * Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(q)) * Matrix4x4.CreateTranslation(p);
-                bones[e] = skin; _last[i] = skin;
-                if (!_wroteOnce && previous is not null && e < previous.Length) previous[e] = skin;   // first write: no one-frame smear
+                int o = (_nb + k) * 12;
+                var m = new Matrix4x4(_out[o], _out[o + 4], _out[o + 8], 0, _out[o + 1], _out[o + 5], _out[o + 9], 0, _out[o + 2], _out[o + 6], _out[o + 10], 0,
+                                      _out[o + 3], _out[o + 7], _out[o + 11], 1);
+                if (!float.IsFinite(m.M11 + m.M12 + m.M13 + m.M21 + m.M22 + m.M23 + m.M31 + m.M32 + m.M33 + m.M41 + m.M42 + m.M43))
+                { Off = true; OffWhy = "non-finite cape output"; Leaf.Fault(Id, OffWhy); return; }
+                int e = _row[k];
+                bones[e] = m; _last[k] = m;
+                if (!_wroteOnce && previous is not null && e < previous.Length) previous[e] = m;   // first write: no one-frame smear
             }
             _wroteOnce = true; Written++;
         }
     }
-    bool _wroteOnce;
-    Matrix4x4[] _last = [];
+
+    // ---- the body pose recorder (0.5.2, leaf-dump --pose; user 2026-11-18 "Yes, build it"): the game's body bones at each cape step as an
+    // LPR1 file (the LEAF pose-record format) the LEAF Sandbox replays with PoseFile=: bone names, then per sample the time,
+    // the scene node (world position, rotation w x y z) and each body bone's model-space position / rotation (w x y z) / scale. The question it
+    // answers: the poncho's lift in game (back 41 / front 9) against RE_Kenshi's (55.8 / 30.0): Meitou's run animation, or this driver?
+    // Off until a leaf-dump call arms it (the bench dumps every frame); a ring of the last PoseRing steps.
+    public static volatile bool PoseArmed;
+    public const int PoseRing = 600;
+    Matrix4x4[]? _poseBones; double[]? _poseT; float[]? _poseNode; int _poseN, _poseHead;
+
+    void RecordPose(Matrix4x4[] bones, double t, Vector3 pos, Quaternion rot)
+    {
+        _poseBones ??= new Matrix4x4[PoseRing * _nb]; _poseT ??= new double[PoseRing]; _poseNode ??= new float[PoseRing * 7];
+        int i = _poseHead;
+        Array.Copy(bones, 0, _poseBones, i * _nb, _nb);
+        _poseT[i] = t;
+        _poseNode[i * 7] = pos.X; _poseNode[i * 7 + 1] = pos.Y; _poseNode[i * 7 + 2] = pos.Z;
+        _poseNode[i * 7 + 3] = rot.W; _poseNode[i * 7 + 4] = rot.X; _poseNode[i * 7 + 5] = rot.Y; _poseNode[i * 7 + 6] = rot.Z;
+        _poseHead = (i + 1) % PoseRing; if (_poseN < PoseRing) _poseN++;
+    }
+
+    public int PoseSamples { get { lock (Lock) return _poseN; } }
+
+    /// <summary>The recorded body poses as an LPR1 file; null = written (samples = the count), else the reason. A bone's model transform is
+    /// its bind (scale, rotation, position) times its skin matrix (row vectors: skin = inverse bind x model).</summary>
+    public string? WritePose(string path, out int samples)
+    {
+        lock (Lock)
+        {
+            samples = _poseN;
+            if (_poseN == 0 || _poseBones is null || _poseT is null || _poseNode is null) return "no pose samples yet (the recorder starts at the first leaf-dump call)";
+            var inv = CultureInfo.InvariantCulture;
+            var rig = Ext.Rig;
+            var bind = new Matrix4x4[_nb];
+            for (int h = 0; h < _nb; h++)
+                bind[h] = Matrix4x4.CreateScale(rig.BindScale[h]) * Matrix4x4.CreateFromQuaternion(Quaternion.Inverse(rig.BindRotationInverse[h])) * Matrix4x4.CreateTranslation(rig.BindPosition[h]);
+            var sb = new System.Text.StringBuilder();
+            sb.Append("LPR1 ").Append(_nb.ToString(inv)).Append(' ').Append(_poseN.ToString(inv)).Append(' ').Append(Id).Append(' ').Append(Seg.Spec.WornName).Append(" (LEAF for Meitou ").Append(Leaf.ModVersion).Append(")\n");
+            for (int h = 0; h < _nb; h++) sb.Append(rig.ByHandle[h]?.Name ?? "bone" + h.ToString(inv)).Append('\n');
+            int start = (_poseHead - _poseN + PoseRing) % PoseRing;
+            double t0 = _poseT[start];
+            static string F(float v, string f) => float.IsFinite(v) ? v.ToString(f, CultureInfo.InvariantCulture) : "0";
+            for (int s = 0; s < _poseN; s++)
+            {
+                int i = (start + s) % PoseRing;
+                sb.Append("t ").Append((_poseT[i] - t0).ToString("F4", inv)).Append(" node");
+                for (int k = 0; k < 7; k++) sb.Append(' ').Append(F(_poseNode[i * 7 + k], "F5"));
+                sb.Append('\n');
+                for (int h = 0; h < _nb; h++)
+                {
+                    var m = bind[h] * _poseBones[i * _nb + h];
+                    if (!Matrix4x4.Decompose(m, out var sc, out var q, out var p)) { p = m.Translation; q = Quaternion.Identity; sc = Vector3.One; }
+                    q = Quaternion.Normalize(q);
+                    sb.Append(F(p.X, "F5")).Append(' ').Append(F(p.Y, "F5")).Append(' ').Append(F(p.Z, "F5")).Append(' ')
+                      .Append(F(q.W, "F6")).Append(' ').Append(F(q.X, "F6")).Append(' ').Append(F(q.Y, "F6")).Append(' ').Append(F(q.Z, "F6")).Append(' ')
+                      .Append(F(sc.X, "F5")).Append(' ').Append(F(sc.Y, "F5")).Append(' ').Append(F(sc.Z, "F5")).Append('\n');
+                }
+            }
+            File.WriteAllText(path, sb.ToString(), new System.Text.UTF8Encoding(false));
+            return null;
+        }
+    }
 
     /// <summary>WP-B's Freeze: the last cape output written again (else Meitou's parent-follow pose would show for that frame).</summary>
     public void Hold(Matrix4x4[] bones)
     {
         if (Off || !_wroteOnce) return;
         lock (Lock)
-            for (int i = 0; i < _n; i++)
-                if (_role[i] is LeafCore.CapeRoleCell or LeafCore.CapeRoleLink && _ext[i] is int e && e >= 0 && e < bones.Length) bones[e] = _last[i];
-        if (_stepped) _tLast = ClothClock.GameSeconds;
+        {
+            for (int k = 0; k < _nc; k++) if (_row[k] < bones.Length) bones[_row[k]] = _last[k];
+            if (_stepped) _tLast = ClothClock.GameSeconds;
+            Frozen++;
+        }
     }
 
     public LeafCapeCounters Counters()
@@ -222,21 +304,63 @@ public sealed unsafe class CapeChar
     public (int Rows, int Cols) GridShape(int g) => g >= 0 && g < _grids.Count ? _grids[g] : (0, 0);
     public int Grids => _grids.Count;
     readonly List<(int Rows, int Cols)> _grids = [];
+    readonly Dictionary<(int G, int R, int C), string> _cellName = [];
 
     void FindGrids()
     {
         var order = new List<string>(); var rows = new Dictionary<string, int>(); var cols = new Dictionary<string, int>();
-        for (int i = 0; i < _n; i++)
+        foreach (var b in Seg.Spec.Bones)
         {
-            if (_role[i] != LeafCore.CapeRoleCell) continue;
-            var m = System.Text.RegularExpressions.Regex.Match(LeafCore.Str(LeafCore.leaf_cape_bone_name(_h.DangerousGetHandle(), i)), @"^(.*)_r(\d+)_c(\d+)$");
+            var m = System.Text.RegularExpressions.Regex.Match(b.Name, @"^(.*)_r(\d+)_c(\d+)$");
             if (!m.Success) continue;
-            string gname = m.Groups[1].Value; int r = int.Parse(m.Groups[2].Value), c = int.Parse(m.Groups[3].Value);
-            if (!rows.ContainsKey(gname)) { order.Add(gname); rows[gname] = 0; cols[gname] = 0; }
-            rows[gname] = Math.Max(rows[gname], r + 1); cols[gname] = Math.Max(cols[gname], c + 1);
+            string g = m.Groups[1].Value; int r = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture), c = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+            if (!rows.ContainsKey(g)) { order.Add(g); rows[g] = 0; cols[g] = 0; }
+            rows[g] = Math.Max(rows[g], r + 1); cols[g] = Math.Max(cols[g], c + 1);
         }
-        foreach (var gname in order) _grids.Add((rows[gname], cols[gname]));
+        foreach (var g in order) _grids.Add((rows[g], cols[g]));
+        foreach (var b in Seg.Spec.Bones)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(b.Name, @"^(.*)_r(\d+)_c(\d+)$");
+            if (m.Success) _cellName[(order.IndexOf(m.Groups[1].Value), int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture), int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture))] = b.Name;
+        }
     }
+
+    /// <summary>leaf-dump rows (W5's hem-angle metric): every grid particle in world space, chain = the grid index, the bone = the cell's Rig
+    /// Convention name (..._r&lt;row&gt;_c&lt;col&gt;), parent = the cell one row up, pinned = row 0. No rotation / velocity (identity, 0).</summary>
+    public List<(int Group, int Order, string Bone, string Parent, bool Pinned, Vector3 Pos)> DumpRows()
+    {
+        var l = new List<(int, int, string, string, bool, Vector3)>();
+        if (Off) return l;
+        lock (Lock)
+            for (int g = 0; g < _grids.Count; g++)
+            {
+                var (rows, cols) = _grids[g];
+                var pts = GridPoints(g);
+                if (pts.Count != rows * cols) continue;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    int r = i / cols, c = i % cols;
+                    string name = _cellName.GetValueOrDefault((g, r, c)) ?? $"grid{g}_r{r}_c{c}";
+                    string parent = r == 0 ? "" : _cellName.GetValueOrDefault((g, r - 1, c)) ?? $"grid{g}_r{r - 1}_c{c}";
+                    l.Add((g, i, name, parent, r == 0, pts[i]));
+                }
+            }
+        return l;
+    }
+
+    /// <summary>Every live cape (leaf-dump).</summary>
+    public static IEnumerable<CapeChar> All()
+    {
+        foreach (var kv in s_byState)
+        {
+            CapeChar?[] arr;
+            lock (kv.Value) arr = [.. kv.Value.Values];
+            foreach (var c in arr) if (c is not null) yield return c;
+        }
+    }
+
+    /// <summary>RigPatches sets the renderer before the cape steps of a wearer (its key gives the c:slot.gen id), on the pose worker's thread.</summary>
+    [ThreadStatic] public static Func<object, long>? KeyOfState;
 
     /// <summary>Grid g's particles in world space (leaf-dump / checks), row-major (row 0 = the pins); empty when refused.</summary>
     public List<Vector3> GridPoints(int grid)
@@ -265,11 +389,19 @@ public sealed unsafe class CapeChar
         {
             if (gate.Action == ClothAction.Reset) table.Remove(seg);
             if (!table.TryGetValue(seg, out cc) || (cc is not null && !ReferenceEquals(cc.Asset, asset)))
-                table[seg] = cc = Create(ext, seg, asset, "cape:" + RuntimeHelpers.GetHashCode(state).ToString("x", CultureInfo.InvariantCulture));
+            {
+                long key = KeyOfState is { } kf ? kf(state) : long.MinValue;
+                string id = key != long.MinValue ? Game.GameAccess.IdText(key) : "cape:" + RuntimeHelpers.GetHashCode(state).ToString("x", CultureInfo.InvariantCulture);
+                table[seg] = cc = Create(ext, seg, asset, id);
+                if (cc is not null) cc.Key = key;
+            }
         }
         if (cc is null || gate.Action == ClothAction.Hide) return;
         cc._state = state;
         if (gate.Action == ClothAction.Freeze) { cc.Hold(bones); return; }
-        cc.Step(bones, previous, world, gate.DtScale, LookColliders.Of(asset)?.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? LeafLive.Current.Backpack : LeafLive.Current.Weapons).ToList());
+        var lc = LookColliders.Of(asset);
+        var feel = LeafLive.Current;
+        var extra = lc?.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons).ToArray();
+        cc.Step(bones, previous, world, gate.DtScale, extra, (lc, feel.Backpack, feel.Weapons));
     }
 }

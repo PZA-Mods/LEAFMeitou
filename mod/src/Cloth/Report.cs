@@ -14,6 +14,7 @@ public static class Report
     static double s_next = Seconds;
     static long s_steps, s_paused, s_held, s_reposes;
     static int s_windSteps, s_windNonZero;
+    static long s_capeSteps, s_capeWind, s_capeTitle;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     static long s_chestSteps;
@@ -72,6 +73,14 @@ public static class Report
         Leaf.Log(Strings.Format("log.wind_five", ClothChar.WorldWind is null ? "none (no world wind yet: WP-C)" : "set", ClothChar.WindSteps - s_windSteps,
             ClothChar.WindNonZero - s_windNonZero, ClothChar.LastWind.ToString("0.#", Inv)));
         (s_windSteps, s_windNonZero) = (ClothChar.WindSteps, ClothChar.WindNonZero);
+        if (CapeChar.Live > 0 || CapeChar.TotalSteps > 0)
+        {   // the hand-rig capes (W5 / WP-C: every cape step should get a wind push outdoors)
+            long cs = Interlocked.Read(ref CapeChar.TotalSteps), cw = Interlocked.Read(ref CapeChar.WindSteps), ct = Interlocked.Read(ref CapeChar.TitleSteps);
+            var capes = CapeChar.All().ToList();
+            Leaf.Log(Strings.Format("log.cape_five", capes.Count(c => !c.Off), cs, cs - s_capeSteps, cw - s_capeWind, ct - s_capeTitle,
+                capes.Sum(c => c.Refused), capes.Count(c => c.Off), CapeChar.WorldWindFor is not null ? "per wearer" : CapeChar.WorldWind is not null ? "set" : "none"));
+            (s_capeSteps, s_capeWind, s_capeTitle) = (cs, cw, ct);
+        }
         long dSteps = steps - s_steps, dPaused = paused - s_paused, dHeld = held - s_held, dRep = RigPatches.Reposes - s_reposes;
         (s_steps, s_paused, s_held, s_reposes) = (steps, paused, held, RigPatches.Reposes);
 

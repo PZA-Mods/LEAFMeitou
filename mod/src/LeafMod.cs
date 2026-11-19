@@ -23,6 +23,10 @@ public sealed class LeafMod : IMod
 
         Action<string> log = context.Log;
         Leaf.LogSink = log;
+        // Meitou keeps only the Settings page's own changes; the window's (Liveliness, switches, its place, the small button) go through
+        // PzaSettings.Set and were lost at a restart. Keep (PZA's Meitou UI 0.3.1) puts them back from pza.leaf.settings.json in the mod folder and
+        // writes that file on every Changed. Before anything reads the settings or subscribes to Changed.
+        foreach (var line in PZA.MeitouUi.PzaSettings.Keep(group, context.Folder)) log("LEAF " + line);
         // At the end of the standard list: it only reads, so its place changes nothing; the factory runs once per world (new game, load).
         context.AddSystem("poncho-watch", _ => new PonchoWatchSystem(settings, log), SystemAnchor.End);
 

@@ -30,7 +30,7 @@ public static class Leaf
     public static volatile string OffWhy = "";
     public static Action<string> LogSink = _ => { };
     public static string CoreVersion = "";
-    public static string ModVersion = "0.4.6";
+    public static string ModVersion = "0.5.2";
 
     public static string Folder = "";        // Kenshi\mods\LEAFMeitou
     public static string KenshiDir = "";

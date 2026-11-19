@@ -1,4 +1,4 @@
-# LEAF on Meitou (beta 0.4.6)
+# LEAF on Meitou (beta 0.5.2)
 
 **LEAF, the Loose Ends Attachment Framework**, makes loose coats, capes, cloaks, ponchos, backpacks and the free-hanging tails of headbands
 move with real physics in Meitou: they swing when you start, stop and turn, lift when you run, and move with the game's wind and sand
@@ -23,17 +23,17 @@ Nothing fires while you type in a text box.
   window). Everything you change is kept.
 
 ## Requires
-**Meitou 0.20.1 up to 0.21.x**, Windows 64-bit. It refuses to load on other Meitou versions.
+**Meitou 0.20.1 and newer**, Windows 64-bit. Checked on Meitou 0.20.1, 0.21.0 and 0.22.1; no upper version cap any more.
 
 ## Install
-- Unpack `LEAFMeitou-0.4.6-beta.zip` into Kenshi's folder (`Kenshi\mods\LEAFMeitou\`), then tick
+- Unpack `LEAFMeitou-0.5.2-beta.zip` into Kenshi's folder (`Kenshi\mods\LEAFMeitou\`), then tick
   **LEAFMeitou** in Meitou's mod list.
 - It adds no items or world data: remove it and every garment is a normal, still garment again. The
   original game never loads it (it has no RE_Kenshi plugin); LEAF for RE_Kenshi is a separate download.
 
 ## This is a beta
 LEAF on Meitou has been run in Meitou (coats and capes moving, the window, the wind), and its physics core is the same code as LEAF for
-RE_Kenshi, checked bit for bit offline. **The newest build has passed its offline checks on Meitou 0.20.1 and 0.21.0 but has not been
+RE_Kenshi, checked bit for bit offline. **The newest build has passed its offline checks on Meitou 0.20.1, 0.21.0 and 0.22.1 but has not been
 played in game yet.**
 
 Known limits:

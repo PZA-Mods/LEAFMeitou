@@ -102,8 +102,8 @@ public static class RigStore
     public const bool HeadKindReady = true;   // leafcore ABI 9 (WP-0, a88064f)
 
     /// <summary>A leaf.json rig_mesh is drawn from its hand rig (HandRig) and driven by the cape step. False until CapeStep.h / leaf_cape_* and
-    /// RigPatches.CapeStep exist: the game keeps the auto-rig stand-in (0.4.6). The offline check exercises the hand-rig path directly.</summary>
-    public static bool HandRigReady = false;
+    /// RigPatches.CapeStep exist: the game kept the auto-rig stand-in up to 0.4.6; on from 0.5.0. The offline check exercises the hand-rig path directly.</summary>
+    public static bool HandRigReady = true;   // 0.5.0 (user 2026-11-17 "Yes, install"): CapeChar on leafcore ABI 15
 
     public static int ClothRigs => s_cloth.Count(p => p.Value.IsValueCreated && p.Value.Value is not null);
 
