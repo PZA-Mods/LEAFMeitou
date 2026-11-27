@@ -59,7 +59,14 @@ mod list, and Meitou's `log.txt` (in your Meitou folder) copied right after that
 in its thread on the Meitou Discord or in the Workshop page's Bug reports discussion.
 
 ## For mod makers
-Items can opt in or out of LEAF with a `leaf.json` in their mod folder (the same file LEAF for RE_Kenshi reads).
+LEAF on Meitou reads the same `leaf.json` from your mod folder as LEAF for RE_Kenshi. **The modder guide lives in LEAF's repository:
+[Making your mod work with LEAF](https://github.com/PZA-Mods/LEAF/blob/main/docs/modders.md)** (which route fits your item, the
+smallest `leaf.json`, what works in which game), with the [asset rubric](https://github.com/PZA-Mods/LEAF/blob/main/docs/asset-rubric.md)
+for building garments auto-cloth rigs well and the [full spec](https://github.com/PZA-Mods/LEAF/blob/main/docs/modder-spec.md).
+
+On Meitou today: auto-cloth and `leaf.json`'s `autocloth`, `feel` and `cloak` work as in the original game; hand-rigged cloth is being
+ported (the automatic rig stands in for now), and `attach` chains are not in yet. LEAF's lines in Meitou's `log.txt` start with
+`pza.leaf`.
 
 ## Licence and source
 GNU GPL version 3 or later; the source is attached to the release (`-source.zip`), including the physics core. Made by **PZA**. Unofficial
