@@ -36,7 +36,7 @@ std::string g_testLog;   // Settings.cpp logs through tests\stub\Debug.h (the sa
 using namespace leaf;
 
 // the C header's constants must stay the LEAF headers' own
-typedef char leafcore_check_kinds[(LEAF_KIND_PACK == acb::KIND_PACK && LEAF_KIND_HEAD == acb::KIND_HEAD && LEAF_KIND_GARMENT == acb::KIND_GARMENT) ? 1 : -1];
+typedef char leafcore_check_kinds[(LEAF_KIND_PACK == acb::KIND_PACK && LEAF_KIND_HEAD == acb::KIND_HEAD && LEAF_KIND_GARMENT == acb::KIND_GARMENT && LEAF_KIND_STRIPS == acb::KIND_STRIPS) ? 1 : -1];
 typedef char leafcore_check_v8_sizes[(LEAF_TUNING_SIZE_V8 == 120 && LEAF_RIG_PARAMS_SIZE_V8 == 96) ? 1 : -1];   // ABI 1..8 sizes, x64
 typedef char leafcore_check_extra[(LEAF_MAX_EXTRA_CAPS == acb::MAX_EXTRA_CAPS) ? 1 : -1];
 typedef char leafcore_check_caps[(LEAF_MAX_BODY_CAPS == acb::MAX_BODY_CAPS) ? 1 : -1];
@@ -97,24 +97,30 @@ void ParamsToC(const autorig::Params& P, leaf_rig_params& o)
     o.gap = P.loose.gap; o.fromY = P.loose.fromY; o.legRadius = P.loose.legRadius; o.legMargin = P.loose.legMargin; o.sheetBelow = P.loose.sheetBelow;
     o.dangle = P.loose.dangle ? 1 : 0; o.bodyDist = P.loose.bodyDist ? 1 : 0; o.legwearStrips = P.loose.legwearStrips ? 1 : 0; o.packStraps = P.loose.packStraps ? 1 : 0;
     o.headTails = P.loose.headTails ? 1 : 0; o.fullClothRow = P.fullClothRow;
+    o.stripsOnly = P.loose.stripsOnly ? 1 : 0; o.bodysuitStill = P.loose.bodysuitStill ? 1 : 0;   // ABI 16
+    o.forceSheet = P.loose.forceSheet ? 1 : 0;   // ABI 18
 }
 // ABI 9: writes only the caller's struct (an ABI 1..8 caller's leaf_rig_params ends before headTails)
 void ParamsOut(const autorig::Params& P, leaf_rig_params* out)
 {
-    const leaf_u32 n = out->size == LEAF_RIG_PARAMS_SIZE_V8 ? LEAF_RIG_PARAMS_SIZE_V8 : (leaf_u32)sizeof(leaf_rig_params);
+    const leaf_u32 n = out->size == LEAF_RIG_PARAMS_SIZE_V8 ? LEAF_RIG_PARAMS_SIZE_V8
+                     : (out->size == LEAF_RIG_PARAMS_SIZE_V15 ? LEAF_RIG_PARAMS_SIZE_V15
+                     : (out->size == LEAF_RIG_PARAMS_SIZE_V17 ? LEAF_RIG_PARAMS_SIZE_V17 : (leaf_u32)sizeof(leaf_rig_params)));
     leaf_rig_params full; ParamsToC(P, full); full.size = n; memcpy(out, &full, n);
 }
 bool ParamsFromC(const leaf_rig_params* c, autorig::Params& P)
 {
     P = autorig::Params();
     if (!c) return true;
-    if (c->size != sizeof(leaf_rig_params) && c->size != LEAF_RIG_PARAMS_SIZE_V8) return false;
+    if (c->size != sizeof(leaf_rig_params) && c->size != LEAF_RIG_PARAMS_SIZE_V8 && c->size != LEAF_RIG_PARAMS_SIZE_V15 && c->size != LEAF_RIG_PARAMS_SIZE_V17) return false;
     P.cell = c->cell; P.minLoose = c->minLoose; P.spanMaxDeg = c->spanMaxDeg; P.gapDeg = c->gapDeg; P.minWeight = c->minWeight;
     P.maxRows = c->maxRows; P.maxCols = c->maxCols; P.maxGrids = c->maxGrids; P.maxChains = c->maxChains; P.maxChainLinks = c->maxChainLinks;
     P.boneLimit = c->boneLimit; P.maxWeights = c->maxWeights; P.minGridVerts = c->minGridVerts; P.maxTries = c->maxTries;
     P.loose.gap = c->gap; P.loose.fromY = c->fromY; P.loose.legRadius = c->legRadius; P.loose.legMargin = c->legMargin; P.loose.sheetBelow = c->sheetBelow;
     P.loose.dangle = c->dangle != 0; P.loose.bodyDist = c->bodyDist != 0; P.loose.legwearStrips = c->legwearStrips != 0; P.loose.packStraps = c->packStraps != 0;
-    if (c->size == sizeof(leaf_rig_params)) { P.loose.headTails = c->headTails != 0; P.fullClothRow = c->fullClothRow; }
+    if (c->size >= LEAF_RIG_PARAMS_SIZE_V15) { P.loose.headTails = c->headTails != 0; P.fullClothRow = c->fullClothRow; }
+    if (c->size >= LEAF_RIG_PARAMS_SIZE_V17) { P.loose.stripsOnly = c->stripsOnly != 0; P.loose.bodysuitStill = c->bodysuitStill != 0; }   // ABI 16
+    if (c->size == sizeof(leaf_rig_params)) { P.loose.forceSheet = c->forceSheet != 0; }   // ABI 18
     return true;
 }
 void TuningToC(const acb::Tuning& t, leaf_tuning& o)
@@ -126,24 +132,26 @@ void TuningToC(const acb::Tuning& t, leaf_tuning& o)
     o.skipCapMask = t.skipCapMask; o.seamSlack = t.seamSlack; o.particleRadius = t.particleRadius; o.maxStretch = t.maxStretch; o.resetDistance = t.resetDistance;
     o.chainDrag = t.chainDrag; o.chainRadius = t.chainRadius; o.chainMaxDeg = t.chainMaxDeg; o.colliders = t.colliders ? 1 : 0; o.ground = t.ground ? 1 : 0;
     o.chainHold = t.chainHold;
+    o.chainFlutter = t.chainFlutter;   // ABI 17
 }
 // ABI 9: writes only the caller's struct (an ABI 1..8 caller's leaf_tuning ends before chainHold)
 void TuningOut(const acb::Tuning& t, leaf_tuning* out)
 {
-    const leaf_u32 n = out->size == LEAF_TUNING_SIZE_V8 ? LEAF_TUNING_SIZE_V8 : (leaf_u32)sizeof(leaf_tuning);
+    const leaf_u32 n = out->size == LEAF_TUNING_SIZE_V8 ? LEAF_TUNING_SIZE_V8 : (out->size == LEAF_TUNING_SIZE_V16 ? LEAF_TUNING_SIZE_V16 : (leaf_u32)sizeof(leaf_tuning));
     leaf_tuning full; TuningToC(t, full); full.size = n; memcpy(out, &full, n);
 }
 bool TuningFromC(const leaf_tuning* c, acb::Tuning& t)
 {
     t = acb::Tuning();
     if (!c) return true;
-    if (c->size != sizeof(leaf_tuning) && c->size != LEAF_TUNING_SIZE_V8) return false;
+    if (c->size != sizeof(leaf_tuning) && c->size != LEAF_TUNING_SIZE_V8 && c->size != LEAF_TUNING_SIZE_V16) return false;
     t.gravity = c->gravity; t.drag = c->drag; t.bend = c->bend; t.inertia = c->inertia; t.shear = c->shear; t.damp = c->damp; t.hold = c->hold; t.maxTwist = c->maxTwist;
     t.holdMode = c->holdMode; t.relDrag = c->relDrag; t.airDrag = c->airDrag; t.flutter = c->flutter; t.flutterHz = c->flutterHz; t.flutterGain = c->flutterGain;
     t.pushSoak = c->pushSoak; t.liftMargin = c->liftMargin; t.windFacing = c->windFacing; t.maxLiftDeg = c->maxLiftDeg; t.bagColliders = c->bagColliders != 0;
     t.skipCapMask = c->skipCapMask; t.seamSlack = c->seamSlack; t.particleRadius = c->particleRadius; t.maxStretch = c->maxStretch; t.resetDistance = c->resetDistance;
     t.chainDrag = c->chainDrag; t.chainRadius = c->chainRadius; t.chainMaxDeg = c->chainMaxDeg; t.colliders = c->colliders != 0; t.ground = c->ground != 0;
-    if (c->size == sizeof(leaf_tuning)) t.chainHold = c->chainHold;
+    if (c->size >= LEAF_TUNING_SIZE_V16) t.chainHold = c->chainHold;
+    if (c->size == sizeof(leaf_tuning)) t.chainFlutter = c->chainFlutter;   // ABI 17
     return true;
 }
 void Copy(char* dst, size_t n, const std::string& s) { strncpy_s(dst, n, s.c_str(), _TRUNCATE); }
@@ -274,7 +282,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_settings_from_ini(const char* iniCopyPath, leaf
         if (!fl || fl >= MAX_PATH || GetFileAttributesA(full) == INVALID_FILE_ATTRIBUTES) { SetErr(std::string("cannot read ") + iniCopyPath); return LEAF_E_FAILED; }
         SetIniPathForTools(full); LoadSettings();
         const Settings& S = g_settings;
-        const int kind = pack == LEAF_KIND_HEAD ? acb::KIND_HEAD : (pack != 0 ? acb::KIND_PACK : acb::KIND_GARMENT);   // ABI 9: the kind
+        const int kind = pack == LEAF_KIND_HEAD ? acb::KIND_HEAD : (pack == LEAF_KIND_STRIPS ? acb::KIND_STRIPS : (pack != 0 ? acb::KIND_PACK : acb::KIND_GARMENT));   // ABI 9: the kind (16: strips)
         if (params) { autorig::Params P; acb::JobParams(S, kind, P); ParamsOut(P, params); }
         if (tuning) { const acb::Tuning t = acb::GameTuning(S, armourClass, armourMaterial, kind); TuningOut(t, tuning); }
         if (thighRadius) *thighRadius = S.thighRadius;

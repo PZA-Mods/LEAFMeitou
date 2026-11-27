@@ -45,6 +45,9 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $bin.FullName "LEAFMeitou.dll") $stage -Force
 Copy-Item (Join-Path $here "meitou.json") $stage -Force
 Copy-Item $leafcore $stage -Force
+# the whitelist (2026-11-21): LEAF's built-in leaf.json, ONE copy in LEAF\dist, ranked below every mod's own (ClothDecide.cs LeafJsonRules)
+$builtIn = Join-Path $here "..\..\LEAF\dist\leaf.json"
+if (Test-Path $builtIn) { Copy-Item $builtIn $stage -Force } else { Write-Warning "LEAF\dist\leaf.json not found: no built-in auto-cloth list" }
 # WP-I: the LEAF window's languages (the plugin's lang files, unchanged, + lang\meitou.<code>.txt)
 $langStage = Join-Path $stage "lang"
 New-Item -ItemType Directory -Force $langStage | Out-Null
@@ -71,12 +74,15 @@ Write-Host "staged $stage :"
 Get-ChildItem $stage | ForEach-Object { Write-Host ("  {0,-16} {1,8} bytes" -f $_.Name, $_.Length) }
 
 if ($Check) {
-    $rt = Join-Path $here "out\checkrt"
-    New-Item -ItemType Directory -Force $rt | Out-Null
-    # The runtime and Meitou assemblies the checker needs, copied from the release (nothing in the release is changed).
-    $patterns = "System*.dll", "Microsoft.*.dll", "mscorlib.dll", "netstandard.dll", "WindowsBase.dll", "coreclr.dll", "clrjit.dll",
-                "clrgc.dll", "hostfxr.dll", "hostpolicy.dll", "Meitou*.dll", "0Harmony.dll", "Bepu*.dll", "DotRecast*.dll"
-    foreach ($p in $patterns) { Copy-Item (Join-Path $MeitouDir $p) $rt -Force }
+    # One runtime folder per release holding EVERY DLL of that release (copied once, refreshed when the release folder changes): a new
+    # dependency in a nightly (Silk.NET in 0.22.2) can no longer break the check. Nothing in the release is changed.
+    $rt = Join-Path $here ("out\checkrt\" + (Split-Path $MeitouDir -Leaf))
+    $stamp = Join-Path $rt "meitou-dir.txt"
+    if (-not (Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $MeitouDir) {
+        New-Item -ItemType Directory -Force $rt | Out-Null
+        foreach ($p in "*.dll", "*.so") { Copy-Item (Join-Path $MeitouDir $p) $rt -Force -ErrorAction SilentlyContinue }
+        Set-Content -Path $stamp -Value $MeitouDir -Encoding ascii
+    }
     $stagedDll = Join-Path $stage "LEAFMeitou.dll"
     & dotnet build (Join-Path $here "tools\check\check.csproj") -c Release -nologo "-p:MeitouDir=$MeitouDir" "-p:LeafModDll=$stagedDll" -o (Join-Path $here "out\checkbin")
     if ($LASTEXITCODE -ne 0) { throw "check tool build failed ($LASTEXITCODE)" }
@@ -89,6 +95,7 @@ if ($Check) {
     $ck = Join-Path $here "out\checkkenshi"
     $ckMod = Join-Path $ck "mods\LEAFMeitou"
     New-Item -ItemType Directory -Force $ckMod, (Join-Path $ck "mods\LEAF") | Out-Null
+    if (Test-Path (Join-Path $stage "leaf.json")) { Copy-Item (Join-Path $stage "leaf.json") $ckMod -Force }   # the built-in list, as installed
     $ini = Join-Path $kenshi "mods\LEAF\LEAF.ini"
     if (Test-Path $ini) { Copy-Item $ini (Join-Path $ck "mods\LEAF\LEAF.ini") -Force }
     $checkOut = Join-Path $here "out\check"

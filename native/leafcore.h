@@ -43,13 +43,15 @@ typedef unsigned int leaf_u32;
 
 enum
 {
-    LEAFCORE_ABI_VERSION = 15,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
+    LEAFCORE_ABI_VERSION = 18,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
                                      leaf_counters' per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*;
                                      5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*,
                                      leaf_necklace_*, leaf_inertia_* (the bead solvers); 8: + leaf_beads_mesh, leaf_free;
                                      9: headwear tails - leaf_rig_params.headTails + fullClothRow, leaf_tuning.chainHold, kind 2 in
                                      leaf_settings_from_ini; 10: + leaf_beads_* (BeadStep.h, LEAF e3cc193);
                                      11: the first-snap rule (BeadStep.h NeedsFirstSnap, LEAF f46fe71);
+                                     16: strips-only armour - kind 3 in leaf_settings_from_ini, leaf_rig_params.stripsOnly + bodysuitStill (LEAF 2026-11-21);
+                                     17: the strip flutter - leaf_tuning.chainFlutter (LEAF 2026-11-22);
                                      12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap, extra-collider counters (LEAF 4a9f10d);
                                      13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac);
                                      14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806);
@@ -91,8 +93,15 @@ typedef struct leaf_rig_params
     float fullClothRow;           /* Params::fullClothRow: grid rows from this one down are cloth only (the hems; 0 = off). JobParams
                                      sets it (AUTORIG_FULL_CLOTH_ROW, LEAF 2026-11-15); ABI 1..8 never carried it, so their rigs differ
                                      from the plugin's (and so does the rig stem) */
+    /* ---- ABI 16 (size = LEAF_RIG_PARAMS_SIZE_V15: the fields above only; stripsOnly is then 0, bodysuitStill 1) */
+    leaf_i32 stripsOnly;          /* LooseParams::stripsOnly: armour the class rule keeps still, only its dangler strips become chains */
+    leaf_i32 bodysuitStill;       /* LooseParams::bodysuitStill: a head-to-feet bodysuit is fitted, only its strips move (default 1) */
+    /* ---- ABI 18 (size = LEAF_RIG_PARAMS_SIZE_V17: the fields above only; forceSheet is then 0) */
+    leaf_i32 forceSheet;          /* LooseParams::forceSheet: leaf.json "cloak": true whole-garment draped cloak sheet (default 0) */
 } leaf_rig_params;
 #define LEAF_RIG_PARAMS_SIZE_V8 ((leaf_u32)offsetof(leaf_rig_params, headTails))   /* sizeof(leaf_rig_params) in ABI 1..8 */
+#define LEAF_RIG_PARAMS_SIZE_V15 ((leaf_u32)offsetof(leaf_rig_params, stripsOnly))  /* sizeof(leaf_rig_params) in ABI 9..15 */
+#define LEAF_RIG_PARAMS_SIZE_V17 ((leaf_u32)offsetof(leaf_rig_params, forceSheet))  /* sizeof(leaf_rig_params) in ABI 16..17 */
 
 /* ---- the driver's feel (acb::Tuning), model units */
 typedef struct leaf_tuning
@@ -107,8 +116,11 @@ typedef struct leaf_tuning
     leaf_i32 colliders, ground;
     /* ---- ABI 9 (size = LEAF_TUNING_SIZE_V8: the fields above only; chainHold is then 0) */
     float chainHold;              /* strips only: pull toward the rest place, per second (0 = off; headwear tails 4) */
+    /* ---- ABI 17 (size = LEAF_TUNING_SIZE_V16: the fields above only; chainFlutter is then 0) */
+    float chainFlutter;           /* strips only: a gusting push across the apparent wind, x airspeed squared (LEAF.ini StripFlutter; 0 = off) */
 } leaf_tuning;
 #define LEAF_TUNING_SIZE_V8 ((leaf_u32)offsetof(leaf_tuning, chainHold))   /* sizeof(leaf_tuning) in ABI 1..8 */
+#define LEAF_TUNING_SIZE_V16 ((leaf_u32)offsetof(leaf_tuning, chainFlutter))   /* sizeof(leaf_tuning) in ABI 9..16 */
 
 /* ---- what a rig job needs: the files as bytes (nothing is read from disk unless cacheDir is set) */
 typedef struct leaf_rig_create_info
@@ -189,7 +201,8 @@ LEAF_API leaf_i32 LEAF_CALL leaf_tuning_to_array(const leaf_tuning* t, float* a,
 /* The plugin's own reading of LEAF.ini (Settings.cpp + AutoClothGame.h JobParams / GameTuning). Windows only. LoadSettings may
  * write migrated keys into the file: pass a COPY, never an installed LEAF.ini. armourClass / armourMaterial -1 = unknown.
  * pack is the garment KIND (acb::KIND_*, ABI 9): 0 garment, 1 pack (strap tassels), 2 head (headwear tails: JobParams sets
- * headTails, GameTuning gives the head-tail cap and chainHold); any other non-zero value = pack, as in ABI 1..8.
+ * headTails, GameTuning gives the head-tail cap and chainHold), 3 strips (ABI 16: armour the class rule keeps still, JobParams sets
+ * stripsOnly, GameTuning gives the medium feel); any other non-zero value = pack, as in ABI 1..8.
  * Any out pointer may be NULL. */
 LEAF_API leaf_i32 LEAF_CALL leaf_settings_from_ini(const char* iniCopyPath, leaf_i32 pack, leaf_i32 armourClass, leaf_i32 armourMaterial,
                                                    leaf_rig_params* params, leaf_tuning* tuning, float* thighRadius);
@@ -535,7 +548,7 @@ LEAF_API void           LEAF_CALL leaf_packsway_destroy(leaf_packsway* s);
  * becomes leaf_beads_step. Vectors are float[3]; a frame (o, s, u, f) is float[12]; positions arrays are count x 3 floats.
  * Units are whatever the caller uses consistently (the plugin: scene units). */
 typedef struct leaf_chain leaf_chain;
-enum { LEAF_KIND_GARMENT = 0, LEAF_KIND_PACK = 1, LEAF_KIND_HEAD = 2 };
+enum { LEAF_KIND_GARMENT = 0, LEAF_KIND_PACK = 1, LEAF_KIND_HEAD = 2, LEAF_KIND_STRIPS = 3 };   /* 3: ABI 16 */
 enum { LEAF_CHAIN_MAX_PARTICLES = 32, LEAF_CHAIN_MAX_CAPSULES = 24, LEAF_NECKLACE_N = 24, LEAF_INERTIA_MAXP = 64 };
 
 typedef struct leaf_chain_params     /* ChainParams (defaults: 8 particles, spacing 0.14, gravity 98.1, drag 0.08, 4 iterations, ...) */

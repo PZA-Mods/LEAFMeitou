@@ -2,7 +2,7 @@
 
 Author: PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
 
-This is the source of LEAF on Meitou 0.5.4 (beta, commit `060f250` of the development repository). Each release also carries a `-source.zip` with everything the DLL is built from, the shared code included.
+This is the source of LEAF on Meitou 0.5.5 (beta, commit `e5f24ee` of the development repository). The Workshop download (and each older release) carries a `-source.zip` with everything the DLL is built from, the shared code included.
 
 You need:
 - the .NET SDK (10 or newer)

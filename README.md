@@ -1,10 +1,10 @@
-# LEAF on Meitou (beta 0.5.4)
+# LEAF on Meitou (beta 0.5.5)
 
 **LEAF, the Loose Ends Attachment Framework**, makes loose coats, capes, cloaks, ponchos, backpacks and the free-hanging tails of headbands
 move with real physics in Meitou: they swing when you start, stop and turn, lift when you run, and move with the game's wind and sand
 storms. On anyone, with nothing to set up. A port of LEAF for RE_Kenshi; mod makers can make items for it (see below).
 
-**Download:** the mod zip and its source zip are on the [Releases page](https://github.com/PZA-Mods/LEAFMeitou/releases). Building from source: [BUILD.md](BUILD.md).
+**Download:** the Steam Workshop item https://steamcommunity.com/sharedfiles/filedetails/?id=3846717847 (one download for both games: LEAF for RE_Kenshi and LEAF on Meitou; both source zips inside). Older betas: the [Releases page](https://github.com/PZA-Mods/LEAFMeitou/releases). LEAF for RE_Kenshi's source: https://github.com/PZA-Mods/LEAF. Building from source: [BUILD.md](BUILD.md).
 
 ## Hotkeys
 
@@ -23,13 +23,12 @@ Nothing fires while you type in a text box.
   window). Everything you change is kept.
 
 ## Requires
-**Meitou 0.20.1 and newer**, Windows 64-bit. Checked on Meitou 0.20.1, 0.21.0 and 0.22.1; no upper version cap any more.
+**Meitou 0.20.1 and newer**, Windows 64-bit. Checked on Meitou 0.20.1 through 0.24.0 and the 0.24.1 nightly; no upper version cap.
 
 ## Install
-- Unpack `LEAFMeitou-0.5.4-beta.zip` into Kenshi's folder (`Kenshi\mods\LEAFMeitou\`), then tick
-  **LEAFMeitou** in Meitou's mod list.
+- Subscribe to the Workshop item and enable **LEAF** in Meitou's mod list (Meitou loads only its own part of the folder).
 - It adds no items or world data: remove it and every garment is a normal, still garment again. The
-  original game never loads it (it has no RE_Kenshi plugin); LEAF for RE_Kenshi is a separate download.
+  original game loads only LEAF for RE_Kenshi from the same folder.
 
 ## This is a beta
 LEAF on Meitou has been run in Meitou (coats and capes moving, the window, the wind), and its physics core is the same code as LEAF for

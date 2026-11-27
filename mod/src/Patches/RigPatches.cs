@@ -214,7 +214,7 @@ public static class RigPatches
                 picked.Add((part, wornPath, choice));
             }
             if (picked.Count == 0 && BeadProvider is null) return;
-            picked = [.. picked.OrderBy(p => p.Choice.Kind switch { ClothKind.Cape => 0, ClothKind.Cloth => 0, ClothKind.Head => 1, _ => 2 })];   // stable: garments (hand rigs too), head tails, packs
+            picked = [.. picked.OrderBy(p => p.Choice.Kind switch { ClothKind.Cape => 0, ClothKind.Cloth => 0, ClothKind.Head => 1, ClothKind.Strips => 1, _ => 2 })];   // stable: garments (hand rigs too), head tails, packs
             if (picked.Count > Garments.MaxPerLook) { Leaf.LogRule("garment cap", Strings.Format("log.garment_cap", picked.Count, Garments.MaxPerLook)); picked.RemoveRange(Garments.MaxPerLook, picked.Count - Garments.MaxPerLook); }
             var cloths = new List<ClothRig>(); var names = new List<string>(); var budget = new List<string>();
             var beadSpecs = new List<BeadSpec>();
@@ -265,7 +265,7 @@ public static class RigPatches
                     Leaf.LogRule("head tails waiting", Strings.Format("log.rig_skip", Path.GetFileName(wornPath), "head tails: this leafcore has no rig kind head yet"));
                     continue;
                 }
-                if (RigStore.Cloth(wornPath, skelName, skelPath, RigStore.KindOf(choice.Kind), choice.Class, choice.Material) is not { } cloth) continue;
+                if (RigStore.Cloth(wornPath, skelName, skelPath, RigStore.KindOf(choice.Kind), choice.Class, choice.Material, rigs.Find, choice.ForceSheet) is not { } cloth) continue;
                 if (used + cloth.Nc > Leaf.MaxBones)
                 {   // the extended rig holds at most 255 skin matrices: a garment that does not fit keeps Kenshi's still mesh (logged)
                     budget.Add($"{cloth.WornName} {cloth.Nc} OVER");
@@ -487,14 +487,35 @@ public static class Garments
     /// (the poncho back sweep of 2026-11-17).</summary>
     public const float PonchoMaxLiftDeg = 40f, PonchoHold = 0f;
 
+    /// <summary>Cape-level hem flutter for whole-garment draped cloaks (leaf.json "cloak": true, e.g. Warlord Cloak).
+    /// Bone-route coats keep flutterGain 1.0 because split back grids can open a seam; a single back cloak sheet has no centre
+    /// seam and needs CapeStep-like flutterGain (5.0-5.5) plus softer bend/damping so the bottom hem visibly ripples.</summary>
+    public const float CloakFlutterGain = 5.5f, CloakBend = 0.03f, CloakDamp = 0.05f;
+
     /// <summary>A garment's own tuning over LEAF.ini's; returns what changed (null: nothing).</summary>
     public static string? TuningOverride(string wornName, ref Native.LeafTuning t)
     {
-        if (!s_worn.Contains(PonchoWatchSystem.BareName(wornName))) return null;
-        string was = string.Format(System.Globalization.CultureInfo.InvariantCulture, "maxLiftDeg {0} -> {1}, hold {2} -> {3}", t.MaxLiftDeg, PonchoMaxLiftDeg, t.Hold, PonchoHold);
-        t.MaxLiftDeg = PonchoMaxLiftDeg;
-        t.Hold = PonchoHold;
-        return was + " (the poncho: a calmer front)";
+        string bare = PonchoWatchSystem.BareName(wornName);
+        if (s_worn.Contains(bare))
+        {
+            string was = string.Format(System.Globalization.CultureInfo.InvariantCulture, "maxLiftDeg {0} -> {1}, hold {2} -> {3}", t.MaxLiftDeg, PonchoMaxLiftDeg, t.Hold, PonchoHold);
+            t.MaxLiftDeg = PonchoMaxLiftDeg;
+            t.Hold = PonchoHold;
+            return was + " (the poncho: a calmer front)";
+        }
+        if (LeafJsonRules.Find(bare, null, out _) is { Cloak: true })
+        {
+            float fg = MathF.Max(t.FlutterGain, CloakFlutterGain);
+            float bend = MathF.Min(t.Bend, CloakBend);
+            float damp = MathF.Min(t.Damp, CloakDamp);
+            string was = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "flutterGain {0} -> {1}, bend {2} -> {3}, damp {4} -> {5}", t.FlutterGain, fg, t.Bend, bend, t.Damp, damp);
+            t.FlutterGain = fg;
+            t.Bend = bend;
+            t.Damp = damp;
+            return was + " (cloak sheet: cape-level hem flutter)";
+        }
+        return null;
     }
 
     /// <summary>A garment's own rig params over LEAF.ini's; returns what changed (null: nothing).</summary>

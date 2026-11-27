@@ -18,6 +18,12 @@ public struct LeafRigParams
     public int HeadTails;
     /// <summary>ABI 9: Params::fullClothRow, the plugin's hem rule (JobParams sets it; ABI 1..8 dropped it).</summary>
     public float FullClothRow;
+    /// <summary>ABI 16: LooseParams::stripsOnly (armour the class rule keeps still: only its strips). leaf_settings_from_ini(kind 3) sets it.</summary>
+    public int StripsOnly;
+    /// <summary>ABI 16: LooseParams::bodysuitStill (a head-to-feet bodysuit is fitted: only its strips move; default 1).</summary>
+    public int BodysuitStill;
+    /// <summary>ABI 18: LooseParams::forceSheet (leaf.json "cloak": true whole-garment draped cloak sheet; default 0).</summary>
+    public int ForceSheet;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -33,6 +39,8 @@ public struct LeafTuning
     public int Colliders, Ground;
     /// <summary>ABI 9: strips only, pull toward the rest place per second (0 = off; headwear tails 4).</summary>
     public float ChainHold;
+    /// <summary>ABI 17: the strip flutter, a gusting push across the apparent wind (LEAF.ini StripFlutter; 0 = off).</summary>
+    public float ChainFlutter;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -552,14 +560,14 @@ public static unsafe class LeafCore
 {
     const string Dll = "leafcore";
 
-    public const uint AbiVersion = 15;   // 2: + leaf_chest_*; 3: + leaf_decide_mesh, per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*; 5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*, leaf_necklace_*, leaf_inertia_*; 8: + leaf_beads_mesh, leaf_free; 9: headwear tails (kind 2, chainHold, fullClothRow); 10: + leaf_beads_* (BeadStep.h); 11: the bead first-snap rule; 12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap; 13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac); 14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806); 15: + the cape's palette form, the Inertia fade on the cape, cape counters by collider kind (2026-11-17)
+    public const uint AbiVersion = 18;   // 2: + leaf_chest_*; 3: + leaf_decide_mesh, per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*; 5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*, leaf_necklace_*, leaf_inertia_*; 8: + leaf_beads_mesh, leaf_free; 9: headwear tails (kind 2, chainHold, fullClothRow); 10: + leaf_beads_* (BeadStep.h); 11: the bead first-snap rule; 12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap; 13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac); 14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806); 15: + the cape's palette form, the Inertia fade on the cape, cape counters by collider kind (2026-11-17); 16: stripsOnly + bodysuitStill; 17: chainFlutter; 18: forceSheet (cloak sheet mode)
     public const int CapeRoleOther = 0, CapeRoleBody = 1, CapeRoleCell = 2, CapeRoleLink = 3, CapeMaxGrids = 8, CapeMaxCaps = 24, CapeCountersSizeV14 = 112;
     public const int MaxExtraCaps = 8, BoneCapPack = 0, BoneCapWeapon = 1;
     /// <summary>BeadStep.h BodyBone order (LeafBeadsFrame.Bone / HaveMask bits).</summary>
     public const int BbPelvis = 0, BbSpine1 = 1, BbSpine2 = 2, BbNeck = 3, BbLThigh = 4, BbLCalf = 5, BbLFoot = 6, BbRThigh = 7, BbRCalf = 8, BbRFoot = 9,
                      BbLUpper = 10, BbLFore = 11, BbLHand = 12, BbRUpper = 13, BbRFore = 14, BbRHand = 15, BbCount = 16;
     /// <summary>leaf_settings_from_ini's second argument (ABI 9): the garment kind; 1 = pack as before.</summary>
-    public const int KindGarment = 0, KindPack = 1, KindHead = 2;
+    public const int KindGarment = 0, KindPack = 1, KindHead = 2, KindStrips = 3;   // 3: ABI 16
     public const int BeadsRadiant = 1, BeadsPrayer = 2, BeadsRadiantN = 9, BeadsPrayerN = 22;
     public const int ChainMaxParticles = 32, ChainMaxCapsules = 24, NecklaceN = 24, InertiaMaxPoints = 64;
     public const int LodMaxChars = 64;  // LEAF_LOD_MAX_CHARS

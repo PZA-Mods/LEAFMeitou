@@ -115,6 +115,7 @@ public static unsafe class LeafLive
         SetIni(file, "LEAF", "Wind", WindIndex(s.Wind).ToString(CultureInfo.InvariantCulture));
         SetIni(file, "LEAF", "StormBoost", s.StormWind ? "1" : "0");
         SetIni(file, "LEAF", "AutoClothRoute", s.AutoCloth ? "bones" : "off");
+        if (s.AutoCloth) SetIni(file, "LEAF", "ClothCopy", "1");
         SetIni(file, "LEAF", "PackSway", s.PackSway ? "1" : "0");
         SetIni(file, "LEAF", "CapeWind", s.CapeWind.ToString("0.0##", CultureInfo.InvariantCulture));
         SetIni(file, "LEAF", "ChestSpring", s.ChestSpring ? "1" : "0");

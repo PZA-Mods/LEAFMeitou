@@ -6,7 +6,8 @@
 //   2. leaf.json: "use": "none" or "autocloth": false -> none; a "rig_mesh" (the plugin's hand rig) -> the auto-rig stands in (Meitou has
 //      no cape solver), with the garment's own overrides (Garments: the poncho);
 //   3. rigid accessory (<= 2 bones over 5%, or >= 85% of the vertices on one bone): a pack item -> pack mode (strap tassels), else still;
-//   4. armour class: heavy, or metal plate -> still (AutoClothClass=1);
+//   4. armour class: heavy, medium or metal plate -> its strips only (AutoClothClass=1; leaf.json "force" = full cloth; no looseness
+//      gate; a strips-only rig with no strip leaves Kenshi's own mesh; LEAF 2026-11-21);
 //   5. under 10% loose vertices (beyond the bind body's capsules by ClothLoosePct x race, x1.6 above the hips) -> still;
 //   6. otherwise cloth, its feel by class (leafcore's GameTuning with the class / material).
 using System.Collections.Concurrent;
@@ -19,9 +20,9 @@ using Meitou.Data.Ogre;
 
 namespace PZA.LEAF.Meitou.Cloth;
 
-public enum ClothKind { Skip, Cloth, Pack, Head, Cape }
+public enum ClothKind { Skip, Cloth, Pack, Head, Cape, Strips }   // Strips (2026-11-21): armour the class rule keeps still, its strips swing
 
-public sealed record ClothChoice(ClothKind Kind, string Why, int Class = -1, int Material = -1, float LoosePct = -1, string? RuleFrom = null, string? RigMesh = null);
+public sealed record ClothChoice(ClothKind Kind, string Why, int Class = -1, int Material = -1, float LoosePct = -1, string? RuleFrom = null, string? RigMesh = null, bool ForceSheet = false);
 
 public static class ClothDecide
 {
@@ -75,9 +76,9 @@ public static class ClothDecide
         bool B(string k, bool d) => kv.TryGetValue(k, out var v) ? v is "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase) : d;
         int I(string k, int d) => kv.TryGetValue(k, out var v) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int x) ? x : d;
         float loose = Math.Clamp(I("ClothLoosePct", 90) / 100f, 0.3f, 3.0f);
-        bool route = kv.TryGetValue("AutoClothRoute", out var r) ? r.Equals("bones", StringComparison.OrdinalIgnoreCase) || r == "1" : false;
+        bool route = kv.TryGetValue("AutoClothRoute", out var r) ? r.Equals("bones", StringComparison.OrdinalIgnoreCase) || r == "1" : true;
         float thigh = Math.Clamp(I("LegThicknessPct", 62) / 100f, 0.3f, 1.2f);
-        return new Keys(loose, thigh, B("AutoClothClass", true), B("PackSway", true), B("PackStraps", true), B("ClothCopy", false),
+        return new Keys(loose, thigh, B("AutoClothClass", true), B("PackSway", true), B("PackStraps", true), B("ClothCopy", true),
             Math.Clamp(I("ClothCopyMethod", 1), 0, 2), route, B("HeadTails", true));
     }
 
@@ -224,7 +225,7 @@ public static class ClothDecide
             catch (Exception e) { c = new ClothChoice(ClothKind.Skip, "decision failed: " + e.GetType().Name + ": " + e.Message); }
             var inv = CultureInfo.InvariantCulture;
             Leaf.Log(Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none",
-                c.Kind switch { ClothKind.Cloth => "CLOTH", ClothKind.Cape => "CAPE (hand rig)", ClothKind.Pack => "PACK (strap tassels)", ClothKind.Head => "HEAD (tails only, if leafcore finds any)", _ => "still" }, c.Why,
+                c.Kind switch { ClothKind.Cloth => "CLOTH", ClothKind.Cape => "CAPE (hand rig)", ClothKind.Pack => "PACK (strap tassels)", ClothKind.Head => "HEAD (tails only, if leafcore finds any)", ClothKind.Strips => "STRIPS (armour still, its strips only, if leafcore finds any)", _ => "still" }, c.Why,
                 c.LoosePct >= 0 ? (100 * c.LoosePct).ToString("0", inv) + "%" : "-"));
             return c;
         });
@@ -245,6 +246,9 @@ public static class ClothDecide
         var rule = LeafJsonRules.Find(bare, part.Record?.StringId, out string? from);
         if (rule is { Use: "none" }) return new(ClothKind.Skip, "leaf.json says \"use\": \"none\"", RuleFrom: from);
         if (rule is { AutoCloth: false } && rule.RigMesh is null && rule.Use is not "autocloth") return new(ClothKind.Skip, "leaf.json opts this item out of auto-cloth", RuleFrom: from);
+        var word = LeafJsonRules.WordOf(rule);
+        if (word == LeafJsonRules.Word.Off && rule?.RigMesh is null) return new(ClothKind.Skip, "leaf.json switches auto-cloth off (\"use\": \"" + (rule?.Use ?? "") + "\")", RuleFrom: from);
+        bool force = word == LeafJsonRules.Word.Force;
         if (!k.BoneRoute) return new(ClothKind.Skip, "LEAF.ini: not the bone route (" + k + ")");
         if (wornPath is null) return new(ClothKind.Skip, "worn mesh file not found");
         byte[] meshBytes = File.ReadAllBytes(wornPath);
@@ -269,8 +273,8 @@ public static class ClothDecide
         {
             cls = Math.Clamp(part.Record.GetInt("class", 0), 0, 3);
             mat = Math.Clamp(part.Record.GetInt("material type", 0), 0, 3);
-            if (k.AutoClothClass && (cls == 3 || mat == 3) && rule?.RigMesh is null)
-                return new(ClothKind.Skip, cls == 3 ? "armour class heavy: kept still" : "metal plate: kept still", cls, mat);
+            if (k.AutoClothClass && (cls == 3 || cls == 2 || mat == 3) && rule?.RigMesh is null && !force)
+                return new(ClothKind.Strips, (cls == 3 ? "armour class heavy" : cls == 2 ? "armour class medium" : "metal plate") + ": kept still, its strips only", cls, mat);
         }
         if (rule?.RigMesh is not null)   // the plugin's precedence: leaf.json > auto-cloth (a hand rig wins)
             return RigStore.HandRigReady
@@ -279,9 +283,16 @@ public static class ClothDecide
         // 5. looseness
         float share = LooseShare(mesh, BodyOf(body, k.Thigh), k.ClothLoose);
         if (share < 0) return new(ClothKind.Skip, "body bones missing (under 4 capsules)", cls, mat);
-        if (share * 100 < CopyMinPct) return new(ClothKind.Skip, $"under {CopyMinPct}% loose", cls, mat, share);
-        string feel = cls switch { 0 => "cloth", 1 => "light", 2 => "medium", _ => "unknown (light feel)" } + (mat == 2 ? ", chain" : "");
-        return new(ClothKind.Cloth, (rule?.Use == "autocloth" ? "leaf.json asks for auto-cloth; " : "") + "loose garment, feel " + feel, cls, mat, share, from);
+        if (share * 100 < CopyMinPct && !force) return new(ClothKind.Skip, $"under {CopyMinPct}% loose", cls, mat, share);
+        bool feelOverride = false;
+        if (rule?.Feel is { } rf)
+        {
+            int? fc = rf switch { "cloth" => 0, "light" => 1, "medium" => 2, "heavy" => 3, _ => null };
+            if (fc is { } c) { cls = c; if (c <= 1) mat = 0; feelOverride = true; }
+        }
+        bool cloak = rule?.Cloak == true;
+        string feel = cls switch { 0 => "cloth", 1 => "light", 2 => "medium", 3 => "heavy", _ => "unknown (light feel)" } + (mat == 2 ? ", chain" : "") + (feelOverride ? " (leaf.json)" : "") + (cloak ? ", cloak sheet" : "");
+        return new(ClothKind.Cloth, (force ? "leaf.json says \"autocloth\": \"force\" (" + from + "); " : rule?.Use == "autocloth" ? "leaf.json asks for auto-cloth; " : "") + "loose garment, feel " + feel, cls, mat, share, from, ForceSheet: cloak);
     }
 
     /// <summary>ChainRig.cpp ConsiderHeadTails: a hat-slot item gets a rig for its free-hanging tails alone (a hachigane's, a bandana's). The
@@ -310,7 +321,20 @@ public static class ClothDecide
 /// Read once; only the keys the choice needs (mesh, item, use, autocloth, rig_mesh).</summary>
 public static class LeafJsonRules
 {
-    public sealed record Rule(string? Mesh, string? Item, string? Use, bool? AutoCloth, string? RigMesh);
+    /// <summary>Force: "autocloth": "force" (the whitelist, LeafJson.h AC_RULE_FORCE, 2026-11-21): past the armour-class rule and the 10% gate.
+    /// Feel: optional "feel": "cloth" | "light" | "medium" | "heavy" overriding the FCS armour class tuning for forced-cloth garments.
+    /// Cloak: optional "cloak": true (2026-11-24): whole-garment draped cloak sheet mode (leaf_rig_params.forceSheet).</summary>
+    public sealed record Rule(string? Mesh, string? Item, string? Use, bool? AutoCloth, string? RigMesh, bool Force = false, string? Feel = null, bool Cloak = false);
+    public enum Word { None, Off, Ask, Force }
+    /// <summary>LeafJson.h AutoClothRuleOf, mirrored: what a rule says about auto-cloth (a rig_mesh hand rig is decided before auto-cloth).</summary>
+    public static Word WordOf(Rule? r)
+    {
+        if (r is null || r.RigMesh is not null) return Word.None;
+        if (r.Use is "none" or "bones" or "attach" || r.AutoCloth == false) return Word.Off;
+        if (r.Force) return Word.Force;
+        if (r.Use == "autocloth" || r.AutoCloth == true) return Word.Ask;
+        return Word.None;
+    }
     sealed record FileRules(string Label, List<Rule> Rules);
 
     static List<FileRules>? s_files;
@@ -342,8 +366,14 @@ public static class LeafJsonRules
                         string? S(string n) => it.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
                         bool? auto = it.TryGetProperty("autocloth", out var a) ? a.ValueKind switch
                         { JsonValueKind.True => true, JsonValueKind.False => false, JsonValueKind.Number => a.GetDouble() != 0, _ => null } : null;
+                        bool force = it.TryGetProperty("autocloth", out var af) && af.ValueKind == JsonValueKind.String && af.GetString() == "force";
+                        if (force) auto = true;
+                        string? use = S("use")?.ToLowerInvariant();
+                        if (force && use is "none" or "bones" or "attach") continue;   // LeafJson.h drops it: "force" contradicts that "use"
                         string? mesh = S("mesh") is { } m ? Path.GetFileName(m).ToLowerInvariant() : null;
-                        rules.Add(new Rule(mesh, S("item"), S("use")?.ToLowerInvariant(), auto, S("rig_mesh")));
+                        string? feel = S("feel")?.ToLowerInvariant();
+                        bool cloak = it.TryGetProperty("cloak", out var cl) && cl.ValueKind == JsonValueKind.True;
+                        rules.Add(new Rule(mesh, S("item"), use, auto, S("rig_mesh"), force, feel, cloak));
                     }
                 list.Add(new FileRules(label, rules));
                 Leaf.Log(Strings.Format("log.leafjson", label, rules.Count, rules.Count(r => r.RigMesh is not null)));
@@ -356,13 +386,16 @@ public static class LeafJsonRules
     /// <summary>Active Kenshi mods in load order (Kenshi\data\mods.cfg), each folder's leaf.json (Kenshi\mods\&lt;name&gt; or the Workshop).</summary>
     static IEnumerable<(string, string)> Sources()
     {
+        // LEAF's own built-in list (the plugin's mods\LEAF\leaf.json, shipped in this mod's folder too) comes FIRST = lowest rank, like the
+        // plugin (ChainRig.cpp LoadLeafFilesInner): a garment's own mod always wins. The LEAF / LEAFMeitou entries of mods.cfg are skipped.
+        if (Leaf.Folder.Length > 0 && File.Exists(Path.Combine(Leaf.Folder, "leaf.json"))) yield return ("LEAF/leaf.json (built-in)", Path.Combine(Leaf.Folder, "leaf.json"));
         string cfg = Path.Combine(Leaf.KenshiDir, "data", "mods.cfg");
         if (Leaf.KenshiDir.Length == 0 || !File.Exists(cfg)) yield break;
         string workshop = Path.GetFullPath(Path.Combine(Leaf.KenshiDir, "..", "..", "workshop", "content", "233860"));
         foreach (var line in File.ReadAllLines(cfg))
         {
             string name = Path.GetFileNameWithoutExtension(line.Trim());
-            if (name.Length == 0) continue;
+            if (name.Length == 0 || name.Equals("LEAF", StringComparison.OrdinalIgnoreCase) || name.Equals("LEAFMeitou", StringComparison.OrdinalIgnoreCase)) continue;
             string local = Path.Combine(Leaf.KenshiDir, "mods", name, "leaf.json");
             if (File.Exists(local)) { yield return (name + "/leaf.json", local); continue; }
             if (!Directory.Exists(workshop)) continue;

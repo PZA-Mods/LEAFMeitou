@@ -109,11 +109,33 @@ public static class RigStore
 
     /// <summary>The garment's rig (made once per worn mesh + body skeleton; null when leafcore says no, logged).</summary>
     /// <summary>kind: LeafCore.KindGarment / KindPack / KindHead (leaf_settings_from_ini's kind, ABI 9).</summary>
-    public static ClothRig? Cloth(string wornPath, string bodySkelName, string bodySkelPath, int kind = LeafCore.KindGarment, int armourClass = -1, int armourMaterial = -1) =>
-        s_cloth.GetOrAdd(wornPath + "|" + bodySkelName + "|k" + kind + "|" + armourClass + "|" + armourMaterial,
-            _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial))).Value;
+    /// <param name="find">the game's resource lookup (CharacterRigs.Find) for the skeleton the worn mesh links; null = the garment's own folder only.</param>
+    public static ClothRig? Cloth(string wornPath, string bodySkelName, string bodySkelPath, int kind = LeafCore.KindGarment, int armourClass = -1, int armourMaterial = -1,
+                                  Func<string, string?>? find = null, bool forceSheet = false) =>
+        s_cloth.GetOrAdd(wornPath + "|" + bodySkelName + "|k" + kind + "|" + armourClass + "|" + armourMaterial + (forceSheet ? "|fs" : ""),
+            _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial, find, forceSheet))).Value;
 
-    public static int KindOf(ClothKind k) => k switch { ClothKind.Pack => LeafCore.KindPack, ClothKind.Head => LeafCore.KindHead, _ => LeafCore.KindGarment };
+    /// <summary>The skeleton the worn mesh links, when it is not the body's: (link name, file bytes). The plugin (AutoClothBones.cpp) reads it
+    /// through Kenshi's resource system and the sandbox from the garment's folder; leafcore then maps the garment's weights to the body by bone
+    /// name (Manskin.mesh links Manskin.skeleton, 30 bones none of which is a body bone: without it the weights land on the wrong bones).
+    /// Name only (no bytes) when the file is not found: leafcore then treats the indices as the body's, as before.</summary>
+    public static (string? Name, byte[]? Bytes, string? Path) GarmentSkeleton(string wornPath, string? link, string bodySkelName, Func<string, string?>? find)
+    {
+        if (string.IsNullOrEmpty(link)) return (null, null, null);
+        string bare = Path.GetFileName(link);
+        if (string.Equals(bare, bodySkelName, StringComparison.OrdinalIgnoreCase)) return (link, null, null);
+        string? path = null;
+        try { path = find?.Invoke(link) ?? (bare != link ? find?.Invoke(bare) : null); } catch { path = null; }
+        if (path is null || !File.Exists(path))
+        {
+            string here = Path.Combine(Path.GetDirectoryName(wornPath) ?? "", bare);
+            path = File.Exists(here) ? here : null;
+        }
+        if (path is null) return (link, null, null);
+        try { return (link, File.ReadAllBytes(path), path); } catch { return (link, null, null); }
+    }
+
+    public static int KindOf(ClothKind k) => k switch { ClothKind.Pack => LeafCore.KindPack, ClothKind.Head => LeafCore.KindHead, ClothKind.Strips => LeafCore.KindStrips, _ => LeafCore.KindGarment };
 
     /// <summary>The body rig extended by the garment's cloth bones (once per body rig object and rig); null with a logged reason.</summary>
     public static ExtRig? Extended(SkeletonRig body, ClothRig cloth) => Extended(body, [cloth]);
@@ -130,12 +152,18 @@ public static class RigStore
         return table.GetOrAdd(key, _ => new Lazy<ExtRig?>(() => MakeExt(body, list, bl))).Value;
     }
 
-    static unsafe ClothRig? MakeCloth(string wornPath, string bodySkelName, string bodySkelPath, int kind, int armourClass, int armourMaterial)
+    static unsafe ClothRig? MakeCloth(string wornPath, string bodySkelName, string bodySkelPath, int kind, int armourClass, int armourMaterial, Func<string, string?>? find, bool forceSheet = false)
     {
         bool pack = kind == LeafCore.KindPack;
         string worn = Path.GetFileName(wornPath);
         var watch = System.Diagnostics.Stopwatch.StartNew();
         byte[] mesh = File.ReadAllBytes(wornPath), skel = File.ReadAllBytes(bodySkelPath);
+        OgreMesh? wornMesh = null;
+        try { wornMesh = OgreMeshReader.Read(mesh); } catch { wornMesh = null; }   // a bad mesh: leafcore says why below
+        var (gsName, gsBytes, gsPath) = GarmentSkeleton(wornPath, wornMesh?.SkeletonName, bodySkelName, find);
+        if (gsName is not null && !string.Equals(Path.GetFileName(gsName), bodySkelName, StringComparison.OrdinalIgnoreCase))
+            Leaf.LogRule("rig job garment skeleton", "  rig job " + worn + ": links its own skeleton " + gsName + (gsBytes is null ? " (NOT FOUND: weights read as body bones)" : " (" + gsBytes.Length + " bytes from " + gsPath + ")"));
+        byte[] gsb = gsBytes ?? [];
 
         // The plugin's own settings: rig params, tuning and leg thickness from a copy of LEAF.ini; the feel by armour class / material (GameTuning).
         var prm = LeafCore.DefaultParams();
@@ -150,6 +178,7 @@ public static class RigStore
                     prm = LeafCore.DefaultParams(); tun = LeafCore.DefaultTuning(); thigh = 0.62f;
                 }
         }
+        if (forceSheet) prm.ForceSheet = 1;
         if (pack && prm.PackStraps == 0) { prm.PackStraps = 1; Leaf.Log(Strings.Format("log.rig_override", worn, "packStraps 0 -> 1 (a backpack: strap tassels only)")); }
 
         // Per-garment rig params (Garments.ParamOverride): the poncho is a shoulder garment, cloth from the chest down (fromY 6).
@@ -157,12 +186,14 @@ public static class RigStore
         if (Patches.Garments.TuningOverride(worn, ref tun) is { } why1) Leaf.Log(Strings.Format("log.rig_override", worn, why1));
 
         nint rig;
-        fixed (byte* gf = LeafCore.Z(worn), bn = LeafCore.Z(bodySkelName), cd = LeafCore.Z(Leaf.CacheDir), pm = mesh, ps = skel)
+        fixed (byte* gf = LeafCore.Z(worn), bn = LeafCore.Z(bodySkelName), cd = LeafCore.Z(Leaf.CacheDir), pm = mesh, ps = skel,
+               gn = gsName is null ? null : LeafCore.Z(gsName), pg = gsb)
         {
             var ci = new LeafRigCreateInfo
             {
                 Size = (uint)sizeof(LeafRigCreateInfo), GarmentFile = gf, Mesh = pm, MeshLen = (nuint)mesh.Length, BodySkelName = bn,
                 BodySkel = ps, BodySkelLen = (nuint)skel.Length, Params = &prm, CacheDir = cd,
+                GarmentSkelName = gn, GarmentSkel = gsb.Length > 0 ? pg : null, GarmentSkelLen = (nuint)gsb.Length,
             };
             rig = LeafCore.leaf_rig_create(&ci);
         }
@@ -207,7 +238,7 @@ public static class RigStore
         FbMesh? fbWorn = null, fbRig = null;
         try
         {
-            fbWorn = FbMesh.From(OgreMeshReader.Read(mesh));
+            fbWorn = FbMesh.From(wornMesh ?? OgreMeshReader.Read(mesh));
             fbRig = FbMesh.From(OgreMeshReader.Read(rigMesh));
         }
         catch (Exception e) { Leaf.Log(Strings.Format("log.fb_read", worn, e.GetType().Name + ": " + e.Message)); }
