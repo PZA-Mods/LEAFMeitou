@@ -141,6 +141,20 @@ public static unsafe class LeafLive
         lock (s_lock)
         {
             int level = LevelOf(s.Liveliness), wind = WindIndex(s.Wind);
+            bool stop = s.ClothMotion == "Stop-motion", byDist = s.ClothMotion == "Stepped with distance";
+            if (Lod.StopMotion != stop || Lod.RateSkipPage != byDist || Lod.StopMotionFps != Math.Clamp(s.StopMotionFps, Lod.StopMotionMinFps, Lod.StopMotionMaxFps))
+            {
+                Lod.SetStopMotion(stop, s.StopMotionFps);
+                Lod.RateSkipPage = byDist;
+                Leaf.Log(Strings.Format("log.stop_motion", stop ? "Stop-motion" : byDist ? "Stepped with distance" : "Smooth", Lod.StopMotionFps, why));
+            }
+            Lod.SetCap(s.UncapSimulated, s.MaxSimulatedChars);
+            int solver = Cloth.CapeChar.SolverOf(s.CapeSolver);
+            if (Cloth.CapeChar.Solver != solver)
+            {
+                Cloth.CapeChar.Solver = solver;
+                Leaf.Log("LEAF cape solver: " + (solver == Native.LeafCore.SolverXpbd ? "XPBD" : "Legacy") + " (" + why + ")");
+            }
             var old = s_feel;
             bool pageSame = old.Gen > 0 && old.Level == level && old.CapeWind == s.CapeWind && old.WindPreset == wind && old.Storm == s.StormWind
                             && old.Enabled == s.Enabled && old.AutoCloth == s.AutoCloth && old.PackSway == s.PackSway

@@ -172,6 +172,9 @@ public sealed class ClothCandidates
 {
     public const int MaxChars = 6, KeepChars = 9;
     public const double GraceSeconds = 15;
+    public int Limit = MaxChars;
+    public bool Uncapped;
+    public static int KeepFor(int max) => Math.Min(LodPolicy.MaxChars, max + Math.Max(3, max / 2));
 
     readonly Dictionary<long, double> _lastNear = new();   // id -> real seconds it was last among the nearest KeepChars
     readonly HashSet<long> _set = new();
@@ -184,25 +187,42 @@ public sealed class ClothCandidates
     /// drawn characters, their squared camera distance and whether they may be candidates (players only, or all). present: still in the world.</summary>
     public void Scan(ReadOnlySpan<long> ids, ReadOnlySpan<float> d2, ReadOnlySpan<bool> eligible, double now, Action<long, string>? log = null)
     {
-        Span<int> best = stackalloc int[KeepChars]; int nBest = 0;
-        for (int i = 0; i < ids.Length; ++i)
-        {
-            if (!eligible[i] || !float.IsFinite(d2[i])) continue;
-            if (nBest < KeepChars) { best[nBest++] = i; continue; }
-            int worst = 0; for (int k = 1; k < nBest; ++k) if (d2[best[k]] > d2[best[worst]]) worst = k;
-            if (d2[i] < d2[best[worst]]) best[worst] = i;
-        }
-        for (int a = 1; a < nBest; ++a)
-            for (int j = a; j > 0 && d2[best[j]] < d2[best[j - 1]]; --j) (best[j], best[j - 1]) = (best[j - 1], best[j]);
         var seen = new HashSet<long>();
-        for (int r = 0; r < nBest; ++r)
+        int keepLimit = KeepChars;
+        if (Uncapped)
         {
-            long id = ids[best[r]];
-            bool had = _set.Contains(id);
-            if (!had && r >= MaxChars) continue;   // 7th-9th nearest: kept if already in, never added
-            if (!had) { _set.Add(id); Added++; log?.Invoke(id, "added (among the nearest " + MaxChars + ")"); }
-            seen.Add(id);
-            _lastNear[id] = now;
+            for (int i = 0; i < ids.Length; ++i)
+            {
+                if (!eligible[i] || !float.IsFinite(d2[i])) continue;
+                long id = ids[i];
+                if (!_set.Contains(id)) { _set.Add(id); Added++; log?.Invoke(id, "added (uncapped)"); }
+                seen.Add(id);
+                _lastNear[id] = now;
+            }
+        }
+        else
+        {
+            int maxC = Math.Clamp(Limit, 1, LodPolicy.MaxChars);
+            keepLimit = KeepFor(maxC);
+            Span<int> best = stackalloc int[keepLimit]; int nBest = 0;
+            for (int i = 0; i < ids.Length; ++i)
+            {
+                if (!eligible[i] || !float.IsFinite(d2[i])) continue;
+                if (nBest < keepLimit) { best[nBest++] = i; continue; }
+                int worst = 0; for (int k = 1; k < nBest; ++k) if (d2[best[k]] > d2[best[worst]]) worst = k;
+                if (d2[i] < d2[best[worst]]) best[worst] = i;
+            }
+            for (int a = 1; a < nBest; ++a)
+                for (int j = a; j > 0 && d2[best[j]] < d2[best[j - 1]]; --j) (best[j], best[j - 1]) = (best[j - 1], best[j]);
+            for (int r = 0; r < nBest; ++r)
+            {
+                long id = ids[best[r]];
+                bool had = _set.Contains(id);
+                if (!had && r >= maxC) continue;   // beyond maxC..keepLimit: kept if already in, never added
+                if (!had) { _set.Add(id); Added++; log?.Invoke(id, "added (among the nearest " + maxC + ")"); }
+                seen.Add(id);
+                _lastNear[id] = now;
+            }
         }
         var present = new HashSet<long>();
         for (int i = 0; i < ids.Length; ++i) if (eligible[i]) present.Add(ids[i]);
@@ -217,7 +237,7 @@ public sealed class ClothCandidates
         foreach (long id in drop)
         {
             _set.Remove(id); _lastNear.Remove(id); Dropped++;
-            log?.Invoke(id, present.Contains(id) ? "dropped (not among the nearest " + KeepChars + " for " + GraceSeconds + " s)" : "dropped (gone)");
+            log?.Invoke(id, present.Contains(id) ? "dropped (not among the nearest " + keepLimit + " for " + GraceSeconds + " s)" : "dropped (gone)");
         }
     }
 
@@ -258,7 +278,88 @@ public static unsafe class Lod
     public static readonly LodPolicy Policy = new();
     public static readonly ClothCandidates Candidates = new();
     public static bool On = true;            // LEAF.ini Lod
-    public static bool PlayersOnly = true;   // G6: the plugin's rule (players only); false = every drawn wearer (Meitou 0.3.0). The user's call.
+    public static bool PlayersOnly = true;
+    public static bool Uncapped;
+    public static int CapChars = ClothCandidates.MaxChars;
+    static bool s_capLogged;
+
+    /// <summary>Updates the simulation cap from Settings > Mods (off by default; configurable 1..64 cap). Logs changes.</summary>
+    public static void SetCap(bool uncap, float maxChars)
+    {
+        int cap = float.IsFinite(maxChars) ? Math.Clamp((int)MathF.Round(maxChars), 1, LodPolicy.MaxChars) : ClothCandidates.MaxChars;
+        if (uncap == Uncapped && cap == CapChars && s_capLogged) return;
+        Uncapped = uncap;
+        CapChars = cap;
+        Candidates.Uncapped = uncap;
+        Candidates.Limit = cap;
+        Params.MaxSimulated = cap;
+        s_capLogged = true;
+        Leaf.Log(Strings.Format("log.sim_cap", uncap ? "uncapped (all eligible characters simulated)"
+            : $"max {cap} characters (keep {ClothCandidates.KeepFor(cap)})"));
+    }
+
+    /// <summary>The Settings > Mods "Cloth on" choice -> PlayersOnly (2026-11-30): "Everyone nearby" (exactly) = every wearer; anything else,
+    /// junk or null = the player's characters (the plugin's rule, the default). Logs a change. Returns PlayersOnly.</summary>
+    public static bool SetScope(string? choice)
+    {
+        bool players = !string.Equals(choice, "Everyone nearby", StringComparison.Ordinal);
+        if (players != PlayersOnly || !s_scopeLogged)
+        {
+            PlayersOnly = players; s_scopeLogged = true;
+            Leaf.Log(Strings.Format("log.cloth_on", players ? "your characters only (the plugin's rule)"
+                : "everyone nearby: the " + ClothCandidates.MaxChars + " wearers nearest the camera, your squad first (counted " + SquadNearer.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " x nearer)"));
+        }
+        return PlayersOnly;
+    }
+    static bool s_scopeLogged;
+
+    /// <summary>With NPCs in, the player's characters count as this much nearer in the candidate scan (the tiers' SquadBonus, 0.75).</summary>
+    public const float SquadNearer = 0.75f;
+
+    /// <summary>One character's say in the candidate scan (pure; the fuzz drives it): eligible = the player's (players only) or a LEAF wearer
+    /// (everyone), and its squared distance, shrunk by SquadNearer^2 for the player's characters when NPCs are in (so the squad keeps its
+    /// cloth in a crowd). A non-finite distance is the farthest.</summary>
+    public static (bool Eligible, float D2) Weigh(bool isPlayer, bool hasLeaf, float d2, bool playersOnly)
+    {
+        if (!float.IsFinite(d2) || d2 < 0f) d2 = float.MaxValue;
+        if (playersOnly) return (isPlayer, d2);
+        return (hasLeaf, isPlayer && d2 < float.MaxValue ? d2 * SquadNearer * SquadNearer : d2);
+    }
+    /// <summary>LEAF.ini LodRateSkip (default 0): the plugin's 30 / 15 Hz frame skipping by distance. Off (2026-11-27, the poncho stutter): on
+    /// Meitou the strategy camera sits 30-60 m out, so those tiers stepped the cloth every 2nd / 4th frame and held it between (the user: "as if
+    /// it's fps is like, 10fps"); a step costs ~0.013 ms, so every simulated tier steps on every drawn frame. The tiers still decide frozen / none.</summary>
+    public static bool RateSkip;
+    /// <summary>The Settings page's Cloth motion "Stepped with distance": the same frame skipping as LodRateSkip=1 (the look before the fix).</summary>
+    public static volatile bool RateSkipPage;
+    /// <summary>The Settings page's Stop-motion cloth (off by default; PZA's Post-FX pixel looks may switch it on): the cloth steps on beats
+    /// of game time (<see cref="StopMotionFps"/> a second) and holds between, its time carried to the next beat.</summary>
+    public static volatile bool StopMotion;
+    public static float StopMotionFps = 12f;
+    public const float StopMotionMinFps = 4f, StopMotionMaxFps = 30f;
+    public static long StopMotionHolds;
+
+    public static void SetStopMotion(bool on, float fps)
+    {
+        StopMotionFps = float.IsFinite(fps) ? Math.Clamp(fps, StopMotionMinFps, StopMotionMaxFps) : 12f;
+        StopMotion = on;
+    }
+
+    /// <summary>The beat a game time falls in at the stop-motion rate (a paused game stays in its beat).</summary>
+    public static long Beat(double gameSeconds, float fps) => double.IsFinite(gameSeconds) ? (long)Math.Floor(gameSeconds * fps) : long.MinValue;
+
+    /// <summary>Whether a simulated wearer holds this frame: stop-motion between beats (bucket: the caller's own last beat), the plugin's rate
+    /// tiers only with LodRateSkip=1, else never (every drawn frame steps).</summary>
+    public static bool HoldFrame(int tier, uint lodId, ref long bucket)
+    {
+        if (StopMotion)
+        {
+            long b = Beat(ClothClock.GameSeconds, StopMotionFps);
+            if (b == bucket) { Interlocked.Increment(ref StopMotionHolds); return true; }
+            bucket = b;
+            return false;
+        }
+        return (RateSkip || RateSkipPage) && !ShouldStep(tier, Frame, lodId);
+    }   // G6: the plugin's rule (players only); false = every drawn wearer (Meitou 0.3.0). The user's call.
     public static uint Frame;
     public static long RateSkips;
     static double s_minSum, s_minPeak; static long s_minN;
@@ -267,6 +368,7 @@ public static unsafe class Lod
     public static void FromIni(IReadOnlyDictionary<string, string> ini)
     {
         On = Ini.Bool(ini, "Lod", true);
+        RateSkip = Ini.Bool(ini, "LodRateSkip", false);
         Params.MaxSimulated = Math.Clamp(Ini.Int(ini, "LodMaxChars", 10), 1, 64);
         float full = Ini.Float(ini, "LodFullM", 25f, 1f, 2000f), m30 = Ini.Float(ini, "Lod30M", 50f, full, 2000f);
         float m15 = Ini.Float(ini, "Lod15M", 90f, m30, 2000f), draw = Ini.Float(ini, "LodDrawM", 150f, m15, 5000f);
@@ -279,7 +381,7 @@ public static unsafe class Lod
     public static void Decide(List<StateSlot> wearers, Vector3 eye, double now, float realDt, float leafMs)
     {
         Frame++;
-        if (!On) { foreach (var s in wearers) s.Tier = (int)LodTier.Full; return; }
+        if (!On || Uncapped) { foreach (var s in wearers) s.Tier = (int)LodTier.Full; return; }
         if (!s_nativeTried)
         {
             s_nativeTried = true;
@@ -334,7 +436,9 @@ public static unsafe class Lod
         string line = Strings.Format("lod.minute", simulated, wearers, Params.MaxSimulated, cap, ms.ToString("0.00", inv),
             (s_minN > 0 ? s_minSum / s_minN : 0).ToString("0.00", inv), s_minPeak.ToString("0.00", inv), s_minN, c.CapCount, c.CapBudget, c.Held,
             c.BadDist, c.Overflow, c.BudgetDown, c.BudgetUp, RateSkips, Candidates.Count, Candidates.Added, Candidates.Dropped,
-            PlayersOnly ? "players only (the plugin's rule)" : "every wearer", On ? "on" : "OFF (LEAF.ini Lod=0)", Native ? "leafcore" : "C# mirror");
+            PlayersOnly ? "players only (the plugin's rule)" : "every wearer", Uncapped ? "UNCAPPED" : On ? "on" : "OFF (LEAF.ini Lod=0)", Native ? "leafcore" : "C# mirror",
+            StopMotion ? "stop-motion " + StopMotionFps.ToString("0", inv) + "/s (" + StopMotionHolds.ToString(inv) + " held frames)"
+                       : RateSkip || RateSkipPage ? "stepped with distance (30 / 15 Hz frame skipping" + (RateSkip ? ", LEAF.ini LodRateSkip=1)" : ")") : "smooth, every drawn frame");
         s_minSum = 0; s_minN = 0; s_minPeak = 0;
         return line;
     }

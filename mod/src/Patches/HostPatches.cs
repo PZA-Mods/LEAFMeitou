@@ -48,7 +48,7 @@ public static class HostPatches
             TitleWind.Update(TitleCameraForward(__instance));   // the title's 20 mph wind, screen-right (user 2026-11-17)
             TitleWind.Tick();   // the title 5 s line
             Interlocked.Increment(ref TitleFills);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; }
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); GluteConfig.Set(st.GluteSpring, st.AutoTails); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("title fill prefix", e); }
@@ -103,7 +103,7 @@ public static class HostPatches
                 Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
             }
             if (!s_registered && GameAccess.HostDevConsoleHost(__instance) is { } dch && GameAccess.ConsoleHostRegistered(dch)) Register(dch);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; }
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); GluteConfig.Set(st.GluteSpring, st.AutoTails); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("draw-list fill prefix", e); }

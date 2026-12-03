@@ -25,6 +25,8 @@
 #include "BeadStep.h"          // ABI 10: the bead step (LEAF e3cc193)
 #include "CapeMath.h"           // ABI 13: CapsuleFromBox, BoxSane
 #include "CapeStep.h"           // ABI 14: the hand-rigged cape (+ CapeRig.h, GridCloth.h, Streamer.h)
+#include "XpbdCloth.h"          // ABI 26: Meitou-only XPBD + aerodynamic cloth solver (hand-rigged capes)
+#include "GluteRig.h"           // ABI 19: body extras (the glute region + blend, auto-tails)
 #include <stdlib.h>
 #include "leaf_fs.h"
 #ifdef _WIN32
@@ -99,20 +101,22 @@ void ParamsToC(const autorig::Params& P, leaf_rig_params& o)
     o.headTails = P.loose.headTails ? 1 : 0; o.fullClothRow = P.fullClothRow;
     o.stripsOnly = P.loose.stripsOnly ? 1 : 0; o.bodysuitStill = P.loose.bodysuitStill ? 1 : 0;   // ABI 16
     o.forceSheet = P.loose.forceSheet ? 1 : 0;   // ABI 18
+    o.pinMode = P.loose.pinMode; o.wrapGrids = P.wrapGrids ? 1 : 0;   // ABI 25
 }
 // ABI 9: writes only the caller's struct (an ABI 1..8 caller's leaf_rig_params ends before headTails)
 void ParamsOut(const autorig::Params& P, leaf_rig_params* out)
 {
     const leaf_u32 n = out->size == LEAF_RIG_PARAMS_SIZE_V8 ? LEAF_RIG_PARAMS_SIZE_V8
                      : (out->size == LEAF_RIG_PARAMS_SIZE_V15 ? LEAF_RIG_PARAMS_SIZE_V15
-                     : (out->size == LEAF_RIG_PARAMS_SIZE_V17 ? LEAF_RIG_PARAMS_SIZE_V17 : (leaf_u32)sizeof(leaf_rig_params)));
+                     : (out->size == LEAF_RIG_PARAMS_SIZE_V17 ? LEAF_RIG_PARAMS_SIZE_V17
+                     : (out->size == LEAF_RIG_PARAMS_SIZE_V24 ? LEAF_RIG_PARAMS_SIZE_V24 : (leaf_u32)sizeof(leaf_rig_params))));
     leaf_rig_params full; ParamsToC(P, full); full.size = n; memcpy(out, &full, n);
 }
 bool ParamsFromC(const leaf_rig_params* c, autorig::Params& P)
 {
     P = autorig::Params();
     if (!c) return true;
-    if (c->size != sizeof(leaf_rig_params) && c->size != LEAF_RIG_PARAMS_SIZE_V8 && c->size != LEAF_RIG_PARAMS_SIZE_V15 && c->size != LEAF_RIG_PARAMS_SIZE_V17) return false;
+    if (c->size != sizeof(leaf_rig_params) && c->size != LEAF_RIG_PARAMS_SIZE_V8 && c->size != LEAF_RIG_PARAMS_SIZE_V15 && c->size != LEAF_RIG_PARAMS_SIZE_V17 && c->size != LEAF_RIG_PARAMS_SIZE_V24) return false;
     P.cell = c->cell; P.minLoose = c->minLoose; P.spanMaxDeg = c->spanMaxDeg; P.gapDeg = c->gapDeg; P.minWeight = c->minWeight;
     P.maxRows = c->maxRows; P.maxCols = c->maxCols; P.maxGrids = c->maxGrids; P.maxChains = c->maxChains; P.maxChainLinks = c->maxChainLinks;
     P.boneLimit = c->boneLimit; P.maxWeights = c->maxWeights; P.minGridVerts = c->minGridVerts; P.maxTries = c->maxTries;
@@ -120,7 +124,8 @@ bool ParamsFromC(const leaf_rig_params* c, autorig::Params& P)
     P.loose.dangle = c->dangle != 0; P.loose.bodyDist = c->bodyDist != 0; P.loose.legwearStrips = c->legwearStrips != 0; P.loose.packStraps = c->packStraps != 0;
     if (c->size >= LEAF_RIG_PARAMS_SIZE_V15) { P.loose.headTails = c->headTails != 0; P.fullClothRow = c->fullClothRow; }
     if (c->size >= LEAF_RIG_PARAMS_SIZE_V17) { P.loose.stripsOnly = c->stripsOnly != 0; P.loose.bodysuitStill = c->bodysuitStill != 0; }   // ABI 16
-    if (c->size == sizeof(leaf_rig_params)) { P.loose.forceSheet = c->forceSheet != 0; }   // ABI 18
+    if (c->size >= LEAF_RIG_PARAMS_SIZE_V24) { P.loose.forceSheet = c->forceSheet != 0; }   // ABI 18
+    if (c->size == sizeof(leaf_rig_params)) { P.loose.pinMode = (c->pinMode >= 0 && c->pinMode <= 3) ? c->pinMode : 0; P.wrapGrids = c->wrapGrids != 0; }   // ABI 25
     return true;
 }
 void TuningToC(const acb::Tuning& t, leaf_tuning& o)
@@ -1570,7 +1575,16 @@ struct leaf_cape
     // parents and local binds (static bones), the extra bone capsules, the race scale of the body capsules
     bool palette; autorig::Skeleton bodySk; std::vector<int> bodyOf, nonBody, parent; std::vector<V3> localP; std::vector<caperig::Quat> localQ;
     std::vector<leaf_bone_cap> extraCaps; float raceScale;
-    leaf_cape() : body(false), lying(false), steps(0), dead(false), inertia(true), inertiaTime(0.2f), pushBody(0), pushPack(0), pushWeapon(0), lyingSwitches(0), fades(0), resets(0), refused(0), palette(false), raceScale(1.0f) {}
+    // ABI 20: leaf.json per grid (the feel, the spread) and the cape's speed measure
+    std::vector<capestep::GridFeel> feel; std::vector<caperig::Spread> spread; capestep::SpreadDrive drive; capestep::SpreadSpec sspec; bool anySpread;
+    // the palette form's game clock (leaf_cape_palette_in.clock): the spread's speed is measured over GAME time, not the step's
+    // dt (the host scales / clamps that: Meitou's cloth speed cap, MaxDt 0.1 s); gameDt = this step's, -1 = none (2026-11-29)
+    double lastClock; bool haveClock; float gameDt;
+    // ABI 21: flight poses (CapeRig.h FlightSpread / CapeStep.h FlightUpdate); flyMode / flyMps from leaf_cape_set_flight
+    std::vector<caperig::FlightGrid> flight; capestep::FlightDrive fdrive; capestep::FlightSpec fspec; bool anyFlight; int flyMode; float flyMps;
+    // ABI 26: Meitou-only XPBD cloth solver (default LEAF_SOLVER_LEGACY = GridCloth)
+    int solver; XpbdClothParams xpbdParams; std::vector<XpbdCloth> xcl; std::vector<char> xini; std::vector<float> xlw;
+    leaf_cape() : solver(LEAF_SOLVER_LEGACY), anyFlight(false), flyMode(0), flyMps(0.0f), lastClock(0.0), haveClock(false), gameDt(-1.0f), anySpread(false), body(false), lying(false), steps(0), dead(false), inertia(true), inertiaTime(0.2f), pushBody(0), pushPack(0), pushWeapon(0), lyingSwitches(0), fades(0), resets(0), refused(0), palette(false), raceScale(1.0f) {}
 };
 
 namespace {
@@ -1590,6 +1604,119 @@ void CapeParamsFromC(const leaf_cape_params* c, capestep::Params& P)
 }
 inline V3 C3(const float* p) { return V3(p[0], p[1], p[2]); }
 inline void O3(const V3& v, float* o) { o[0] = v.x; o[1] = v.y; o[2] = v.z; }
+
+void XpbdParamsFromC(const leaf_xpbd_params* c, XpbdClothParams& P)
+{
+    P = XpbdClothParams();
+    if (!c) return;
+    P.stretchComp = c->stretchComp; P.shearComp = c->shearComp; P.bendComp = c->bendComp; P.hemLoose = c->hemLoose;
+    P.strainDamp = c->strainDamp; P.globalDamp = c->globalDamp;
+    P.fabricDensity = c->fabricDensity; P.airDensity = c->airDensity; P.dragCoeff = c->dragCoeff; P.liftCoeff = c->liftCoeff;
+    P.gustAmp = c->gustAmp; P.gustHz = c->gustHz; P.maxAirSpeed = c->maxAirSpeed;
+    P.linInertia = c->linInertia; P.angInertia = c->angInertia; P.centrifugal = c->centrifugal;
+    P.particleRadius = c->particleRadius; P.maxStretch = c->maxStretch; P.capFriction = c->capFriction;
+    P.virtualParticles = c->virtualParticles != 0;
+    P.substeps = c->substeps; P.iterations = c->iterations; P.maxSubsteps = c->maxSubsteps;
+    P.maxStep = c->maxStep; P.resetDistance = c->resetDistance;
+}
+
+bool XpbdEnsure(XpbdCloth& cl, bool& inited, float& lastWpm, const caperig::Desc& R, float wpm, const XpbdClothParams& base)
+{
+    if (inited && !(fabsf(wpm - lastWpm) > 1e-4f * (wpm > 0 ? wpm : 1))) return false;
+    V3 rest[caperig::MAX_CELLS];
+    for (int i = 0; i < R.n; ++i) rest[i] = R.rest[i] * wpm;
+    XpbdClothParams p = base;
+    p.cols = R.cols; p.rows = R.rows;
+    p.wrapCols = (R.side == caperig::SIDE_WRAP);
+    p.unitsPerMetre = UNITS_PER_METRE_MODEL * wpm;
+    p.gravity = GRAVITY_MPS2 * UNITS_PER_METRE_MODEL * wpm;
+    p.particleRadius = base.particleRadius * wpm;
+    p.resetDistance = base.resetDistance * wpm;
+    p.maxAirSpeed = base.maxAirSpeed * wpm;
+    cl.Init(p, rest);
+    cl.SetBackCape(R.side != caperig::SIDE_WRAP);
+    inited = true; lastWpm = wpm;
+    return true;
+}
+
+capestep::HoldUse XpbdTune(XpbdCloth& cl, const caperig::Desc& R, bool body, float capeHold, const capestep::Params& P,
+                           float wpm, const capestep::Frame& f, const V3* tgt, const V3& wind, float capeWind,
+                           bool ground, float groundY, const XpbdClothParams& base)
+{
+    const V3 back = R.side == caperig::SIDE_FRONT ? f.fwd : V3(-f.fwd.x, -f.fwd.y, -f.fwd.z);
+    XpbdClothParams p = base;
+    p.cols = R.cols; p.rows = R.rows;
+    p.wrapCols = (R.side == caperig::SIDE_WRAP);
+    const float upm = UNITS_PER_METRE_MODEL * wpm;
+    p.unitsPerMetre = upm;
+    p.gravity = GRAVITY_MPS2 * P.capeGravity * P.liveWeight * upm;
+    p.particleRadius = base.particleRadius * wpm;
+    p.resetDistance = base.resetDistance * wpm;
+    p.maxAirSpeed = base.maxAirSpeed * wpm;
+    cl.SetParams(p);
+    cl.SetPins(tgt, back);
+
+    const bool frontG = R.side == caperig::SIDE_FRONT;
+    capestep::HoldUse h; h.hold = frontG && body ? P.capeFrontHold : capeHold; h.before = h.hold; h.push = 0.0f; h.windEased = false;
+    if (!frontG && body && h.hold > 0.0f)
+    {
+        h.push = sqrtf(wind.x * wind.x + wind.z * wind.z) * capeWind;
+        h.hold = caperig::HoldForWind(h.hold, h.push, P.capeHoldWind);
+        h.windEased = true;
+    }
+    cl.SetLeash(body ? (frontG ? P.capeFrontLeash : P.capeBackLeash) * wpm : -1.0f);
+    if (h.hold > 0.0f || body)
+    {
+        float pull[caperig::MAX_CELLS]; for (int i = 0; i < R.n; ++i) pull[i] = h.hold;
+        cl.SetTargets(tgt, pull);
+    }
+    else
+    {
+        cl.SetTargets(NULL, NULL);
+    }
+    // Convert scene wind acceleration (wind * capeWind, units/s^2) into equivalent aerodynamic wind velocity (units/s)
+    const V3 wa = wind * capeWind;
+    const float waLen = Len(wa);
+    if (waLen > 1e-5f && upm > 1e-4f)
+    {
+        const float cd = base.dragCoeff > 0.25f ? base.dragCoeff : 0.25f;
+        const float rhoA = base.airDensity > 0.1f ? base.airDensity : 1.225f;
+        const float rhoF = base.fabricDensity > 0.05f ? base.fabricDensity : 0.30f;
+        const float kDrag = 0.5f * rhoA * cd / rhoF;
+        const float vMps = sqrtf((waLen / upm) / kDrag);
+        cl.SetWindVelocity(wa * ((vMps * upm) / waLen));
+    }
+    else
+    {
+        cl.SetWindVelocity(V3(0, 0, 0));
+    }
+    cl.SetGround(ground, groundY);
+    return h;
+}
+
+void XpbdColliders(XpbdCloth& cl, const Capsule* caps, const int* kind, const float* capBase, int n, bool useCaps,
+                   const capestep::Params& P, float torsoShrink, float wpm, signed char* slotKind, int& slotN)
+{
+    slotN = 0;
+    cl.ClearColliders();
+    if (!useCaps) return;
+    for (int i = 0; i < n; ++i)
+    {
+        if (!P.capePack && kind[i] == CK_PACK) continue;
+        const int k = kind[i];
+        Capsule cap = caps[i];
+        if (k == CK_TORSO && torsoShrink > 0.0f)
+        {
+            const float rr = cap.r - torsoShrink * wpm;
+            cap.r = rr > capBase[i] ? rr : capBase[i];
+        }
+        const int before = cl.NumColliders();
+        const bool isHard = (k == CK_LTHIGH || k == CK_RTHIGH) && capestep::ThighRaised(caps[i]);
+        const bool isBack = (k == CK_TORSO || k == CK_PELVIS);
+        cl.AddCollider(cap, isHard, isBack);
+        if (cl.NumColliders() > before && before < 24) { slotKind[before] = (signed char)k; slotN = before + 1; }
+    }
+}
 } // namespace
 
 extern "C" {
@@ -1630,6 +1757,8 @@ LEAF_API leaf_cape* LEAF_CALL leaf_cape_create(const unsigned char* skel, size_t
         for (size_t h = 0; h < c->chains.size(); ++h) for (int k = 0; k < c->chains[h].n; ++k)
         { const int b = c->chains[h].bone[k]; if (b >= 0 && b < (int)nb) c->role[b] = LEAF_CAPE_ROLE_LINK; }
         c->cl.resize(c->grids.size()); c->ini.assign(c->grids.size(), 0); c->lw.assign(c->grids.size(), 0.0f);
+        c->xcl.resize(c->grids.size()); c->xini.assign(c->grids.size(), 0); c->xlw.assign(c->grids.size(), 0.0f);
+        c->feel.assign(c->grids.size(), capestep::GridFeel()); c->spread.assign(c->grids.size(), caperig::Spread()); c->flight.assign(c->grids.size(), caperig::FlightGrid());
         c->slot.assign(c->grids.size() * 24, (signed char)-1); c->slotN.assign(c->grids.size(), 0);
         c->st.resize(c->chains.size()); c->sini.assign(c->chains.size(), 0); c->slw.assign(c->chains.size(), 0.0f);
         c->now = c->bind;
@@ -1694,16 +1823,45 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step(leaf_cape* ch, const leaf_cape_params
         Capsule caps[LEAF_CAPE_MAX_CAPS]; int kind[LEAF_CAPE_MAX_CAPS]; float base[LEAF_CAPE_MAX_CAPS];
         for (int i = 0; i < in->nCaps; ++i) { caps[i].a = C3(in->caps[i].a); caps[i].b = C3(in->caps[i].b); caps[i].r = in->caps[i].r; kind[i] = in->caps[i].kind; base[i] = in->caps[i].base; }
         const V3 wind = C3(in->wind);
+        const float amount = c->anySpread ? cs::SpreadUpdate(c->drive, c->sspec, m2w.p, in->dt, wpm, c->gameDt) : 0.0f;   // ABI 20; speed over game time
+        bool flying = false;
+        if (c->anyFlight)
+        {   // ABI 21: the flight mode the host set, eased on game time (the host's dt when it gives no clock)
+            cs::FlightUpdate(c->fdrive, c->fspec, c->flyMode, c->flyMps, c->gameDt > 0.0f ? c->gameDt : in->dt);
+            flying = cr::FlightActive(c->fdrive.mix);
+        }
+        const bool useXpbd = (c->solver == LEAF_SOLVER_XPBD);
         for (size_t g = 0; g < c->grids.size(); ++g)
         {
             const cr::Desc& R = c->grids[g];
             V3 tgt[cr::MAX_CELLS];
-            cs::GridTargets(R, body, body ? &c->now[0] : NULL, gearAll, m2w, wpm, top, fr, tgt);
-            bool ini = c->ini[g] != 0; cs::GridEnsure(c->cl[g], ini, c->lw[g], R, wpm); c->ini[g] = ini ? 1 : 0;
-            const cs::HoldUse hu = cs::GridTune(c->cl[g], R, body, capeHold, P, wpm, fr, tgt, wind, in->capeWind, in->ground != 0, in->groundY);
-            if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.hold[g] = hu.hold;
-            cs::GridColliders(c->cl[g], caps, kind, base, in->nCaps, in->useCaps != 0, P, gear.torsoShrink, wpm, &c->slot[g * 24], c->slotN[g]);
-            if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.slotN[g] = c->slotN[g];
+            cr::Spread* sp = (g < c->feel.size() && c->feel[g].spread && c->spread[g].on) ? &c->spread[g] : NULL;
+            if (sp) sp->amount = amount;
+            cr::Spread flown; float feelAmount = amount;
+            if (sp && flying && g < c->flight.size())
+            {   // ABI 21: the blended flight pose + beat (a spreading grid without its own poses hovers with its open pose)
+                cr::FlightSpread(*sp, c->flight[g], c->fdrive.mix, amount, R.cols, flown); sp = &flown;
+                const float fly = 1.0f - c->fdrive.mix.w[0]; if (fly > feelAmount) feelAmount = fly;
+            }
+            cs::GridTargets(R, body, body ? &c->now[0] : NULL, gearAll, m2w, wpm, top, fr, tgt, sp);
+            cs::Params Pg = P; float holdG = capeHold, windG = in->capeWind;
+            if (g < c->feel.size()) cs::ApplyFeel(Pg, holdG, windG, c->feel[g], feelAmount);
+            if (useXpbd)
+            {
+                bool ini = c->xini[g] != 0; XpbdEnsure(c->xcl[g], ini, c->xlw[g], R, wpm, c->xpbdParams); c->xini[g] = ini ? 1 : 0;
+                const cs::HoldUse hu = XpbdTune(c->xcl[g], R, body, holdG, Pg, wpm, fr, tgt, wind, windG, in->ground != 0, in->groundY, c->xpbdParams);
+                if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.hold[g] = hu.hold;
+                XpbdColliders(c->xcl[g], caps, kind, base, in->nCaps, in->useCaps != 0, P, gear.torsoShrink, wpm, &c->slot[g * 24], c->slotN[g]);
+                if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.slotN[g] = c->slotN[g];
+            }
+            else
+            {
+                bool ini = c->ini[g] != 0; cs::GridEnsure(c->cl[g], ini, c->lw[g], R, wpm); c->ini[g] = ini ? 1 : 0;
+                const cs::HoldUse hu = cs::GridTune(c->cl[g], R, body, holdG, Pg, wpm, fr, tgt, wind, windG, in->ground != 0, in->groundY);
+                if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.hold[g] = hu.hold;
+                cs::GridColliders(c->cl[g], caps, kind, base, in->nCaps, in->useCaps != 0, P, gear.torsoShrink, wpm, &c->slot[g * 24], c->slotN[g]);
+                if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.slotN[g] = c->slotN[g];
+            }
         }
         std::vector<cs::GridRef> gr(c->grids.size() > 0 ? c->grids.size() : 1);
         for (size_t h = 0; h < c->chains.size(); ++h)
@@ -1712,35 +1870,56 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step(leaf_cape* ch, const leaf_cape_params
             const StreamerParams sp = cs::StrandParams(P, R, wpm);
             bool sini = c->sini[h] != 0; cs::ChainEnsure(c->st[h], sini, c->slw[h], R, sp, wpm); c->sini[h] = sini ? 1 : 0;
             int ngr = 0;
-            for (size_t g = 0; g < c->grids.size(); ++g) { gr[ngr].cloth = &c->cl[g]; gr[ngr].rows = c->grids[g].rows; gr[ngr].cols = c->grids[g].cols; gr[ngr].inited = c->ini[g] != 0; ++ngr; }
+            if (!useXpbd)
+                for (size_t g = 0; g < c->grids.size(); ++g) { gr[ngr].cloth = &c->cl[g]; gr[ngr].rows = c->grids[g].rows; gr[ngr].cols = c->grids[g].cols; gr[ngr].inited = c->ini[g] != 0; ++ngr; }
             cs::ChainFeed(c->st[h], sp, R, body, body ? &c->now[0] : NULL, m2w, wpm, top, fr, wind, in->capeWind, in->ground != 0, in->groundY,
                           caps, kind, in->nCaps, in->useCaps != 0, P, ngr ? &gr[0] : NULL, ngr);
         }
         for (size_t g = 0; g < c->grids.size(); ++g)   // the host's extras (pack / weapon), last
-            for (int k = 0; k < in->nExtra; ++k) { Capsule e; e.a = C3(in->extra[k].a); e.b = C3(in->extra[k].b); e.r = in->extra[k].r; c->cl[g].AddCollider(e); }
-        for (size_t g = 0; g < c->grids.size(); ++g) c->cl[g].Step(in->dt);
+            for (int k = 0; k < in->nExtra; ++k)
+            {
+                Capsule e; e.a = C3(in->extra[k].a); e.b = C3(in->extra[k].b); e.r = in->extra[k].r;
+                if (useXpbd) c->xcl[g].AddCollider(e); else c->cl[g].AddCollider(e);
+            }
+        for (size_t g = 0; g < c->grids.size(); ++g) { if (useXpbd) c->xcl[g].Step(in->dt); else c->cl[g].Step(in->dt); }
         for (size_t h = 0; h < c->chains.size(); ++h) c->st[h].Step(in->dt);
         ++c->steps;
         const V3 org = cs::Origin(body, m2w, top); const beads::Q qi = beads::Inv(m2w.q);
         for (size_t g = 0; g < c->grids.size(); ++g)
         {   // counters: this frame's pushes per collider slot (body capsules first, then the extras in their order), by kind
-            GridClothCounters& n = c->cl[g].n; const int sn = c->slotN[g];
-            for (int k = 0; k < 24; ++k)
+            const int sn = c->slotN[g];
+            if (useXpbd)
             {
-                const long v = n.pushBySlot[k]; if (!v) continue;
-                if (k < sn) c->pushBody += v;
-                else if (k - sn < in->nExtra && in->extra[k - sn].kind == LEAF_BONE_CAP_WEAPON) c->pushWeapon += v; else c->pushPack += v;
-                n.pushBySlot[k] = 0; n.depthBySlot[k] = 0.0f; n.depthMaxBySlot[k] = 0.0f;   // per call (the caller may zero it: GridCloth.h)
+                XpbdClothCounters& n = c->xcl[g].n;
+                for (int k = 0; k < 24; ++k)
+                {
+                    const long v = n.pushBySlot[k]; if (!v) continue;
+                    if (k < sn) c->pushBody += v;
+                    else if (k - sn < in->nExtra && in->extra[k - sn].kind == LEAF_BONE_CAP_WEAPON) c->pushWeapon += v; else c->pushPack += v;
+                    n.pushBySlot[k] = 0;
+                }
+            }
+            else
+            {
+                GridClothCounters& n = c->cl[g].n;
+                for (int k = 0; k < 24; ++k)
+                {
+                    const long v = n.pushBySlot[k]; if (!v) continue;
+                    if (k < sn) c->pushBody += v;
+                    else if (k - sn < in->nExtra && in->extra[k - sn].kind == LEAF_BONE_CAP_WEAPON) c->pushWeapon += v; else c->pushPack += v;
+                    n.pushBySlot[k] = 0; n.depthBySlot[k] = 0.0f; n.depthMaxBySlot[k] = 0.0f;   // per call (the caller may zero it: GridCloth.h)
+                }
             }
         }
         if (fr.switched) ++c->lyingSwitches;
         for (size_t g = 0; g < c->grids.size(); ++g)
         {
             const cr::Desc& R = c->grids[g]; V3 mp[cr::MAX_CELLS], lp[cr::MAX_CELLS]; cr::Quat lq[cr::MAX_CELLS], mo[cr::MAX_CELLS];
-            for (int i = 0; i < R.n; ++i) mp[i] = cs::ToMesh(c->cl[g].Pos(i), org, qi, wpm);
+            for (int i = 0; i < R.n; ++i) mp[i] = cs::ToMesh(useXpbd ? c->xcl[g].Pos(i) : c->cl[g].Pos(i), org, qi, wpm);
             {   // Inertia (the plugin's BlendApply): the grid's snaps (jump guard, NaN guard, rest pose) faded out over InertiaTime
                 V3 rel[cr::MAX_CELLS]; for (int i = 0; i < R.n; ++i) rel[i] = mp[i];
-                const bool sn = c->cl[g].n.snaps != c->snapsSeen[g]; c->snapsSeen[g] = c->cl[g].n.snaps;
+                const long curSnaps = useXpbd ? c->xcl[g].n.snaps : c->cl[g].n.snaps;
+                const bool sn = curSnaps != c->snapsSeen[g]; c->snapsSeen[g] = curSnaps;
                 const long s0 = c->blend[g].started;
                 if (!c->inertia) c->blend[g].Forget();
                 else c->blend[g].Apply(rel, R.n, sn, in->dt, c->inertiaTime, 1.0f * UNITS_PER_METRE_MODEL);
@@ -1779,9 +1958,159 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step(leaf_cape* ch, const leaf_cape_params
     return rc;
 }
 
+// ---- ABI 20: leaf.json feel per grid and the spread (CapeStep.h ApplyFeel / SpreadUpdate, CapeRig.h MakeSpread)
+LEAF_API const char* LEAF_CALL leaf_cape_grid_name(const leaf_cape* c, leaf_i32 g) { return (c && g >= 0 && g < (int)c->grids.size()) ? c->grids[g].name.c_str() : NULL; }
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_grid(leaf_cape* c, leaf_i32 g, const leaf_cape_grid_cfg* cfg)
+{
+    if (!c || g < -1 || g >= (int)c->grids.size() || (cfg && cfg->size != sizeof(leaf_cape_grid_cfg)))
+        return BadArg("leaf_cape_set_grid: a cape, -1 <= g < grids, cfg NULL or size set");
+    return Guard([&]() -> int {
+        namespace cr = caperig; namespace cs = capestep;
+        const int g0 = g < 0 ? 0 : g, g1 = g < 0 ? (int)c->grids.size() : g + 1;
+        std::string firstWhy;
+        for (int k = g0; k < g1; ++k)
+        {
+            cs::GridFeel f; cr::Spread s;
+            if (cfg)
+            {
+                f.has = cfg->has & (cs::FEEL_STIFF | cs::FEEL_LOOSE | cs::FEEL_DRAG | cs::FEEL_SWING | cs::FEEL_GRAVITY);
+                f.stiffness = cfg->stiffness; f.looseness = cfg->looseness; f.windDrag = cfg->windDrag; f.maxSwing = cfg->maxSwing; f.gravity = cfg->gravity;
+                f.holdSpread = cfg->holdSpread == cfg->holdSpread ? cfg->holdSpread : 0.5f;
+                if (cfg->spread)
+                {
+                    std::string why;
+                    if (cr::MakeSpread(c->grids[k], V3(cfg->dir[0], cfg->dir[1], cfg->dir[2]), s, why)) f.spread = true;
+                    else if (firstWhy.empty()) firstWhy = "grid '" + c->grids[k].name + "': " + why;
+                    if (f.spread)
+                    {
+                        cs::SpreadSpec sp; const float lo = cfg->fromMps, hi = cfg->fullMps, e = cfg->easeS;
+                        if (lo == lo && lo >= 0.0f && lo < 30.0f) sp.fromMps = lo;
+                        if (hi == hi && hi > sp.fromMps && hi <= 40.0f) sp.fullMps = hi; else sp.fullMps = sp.fromMps + 0.5f;
+                        if (e == e && e >= 0.02f && e <= 10.0f) sp.easeS = e;
+                        c->sspec = sp;
+                    }
+                }
+            }
+            c->feel[k] = f; c->spread[k] = s;
+            if (k < (int)c->flight.size()) c->flight[k] = cr::FlightGrid();   // ABI 21: a new spread clears the grid's flight poses
+        }
+        c->anySpread = false; for (size_t k = 0; k < c->feel.size(); ++k) if (c->feel[k].spread) c->anySpread = true;
+        c->anyFlight = false; for (size_t k = 0; k < c->flight.size(); ++k) if (c->flight[k].on) c->anyFlight = true;
+        if (!firstWhy.empty()) { SetErr(firstWhy); return LEAF_E_FAILED; }
+        return LEAF_OK;
+    });
+}
+
+// ---- ABI 24: a light sway for a rigid sail (CapeStep.h SailSwayStep)
+LEAF_API leaf_i32 LEAF_CALL leaf_sail_sway(leaf_sail_track* t, const leaf_sail_in* in, float* out3)
+{
+    if (!t || !in || !out3 || t->size != sizeof(leaf_sail_track) || in->size != sizeof(leaf_sail_in))
+        return BadArg("leaf_sail_sway: a track and an input with size set, and 3 floats");
+    capestep::SailTrack s;
+    if (t->steps > 0) { for (int i = 0; i < 7; ++i) s.phase[i] = t->phase[i]; s.pitch = t->pitch; s.roll = t->roll; s.edgeAmp = t->edgeAmp; s.edge = t->edge; s.steps = t->steps; }
+    capestep::SailSwayStep(s, in->air, in->wind, in->dt, out3);
+    for (int i = 0; i < 7; ++i) t->phase[i] = s.phase[i];
+    t->pitch = s.pitch; t->roll = s.roll; t->edgeAmp = s.edgeAmp; t->edge = s.edge;
+    t->steps = (leaf_i32)(s.steps > 2000000000L ? 2000000000L : s.steps);   // 0 until the first real step: a zeroed track starts from SailTrack's own phases
+    return LEAF_OK;
+}
+
+// ---- ABI 23: the air of flight for any cape / cloth (CapeStep.h FlightAirPush)
+LEAF_API leaf_i32 LEAF_CALL leaf_flight_air(leaf_flight_air_track* t, const leaf_flight_air_in* in, float* out3)
+{
+    if (!t || !in || !out3 || t->size != sizeof(leaf_flight_air_track) || in->size != sizeof(leaf_flight_air_in))
+        return BadArg("leaf_flight_air: a track and an input with size set, and 3 floats");
+    namespace cs = capestep;
+    cs::FlightAirTrack tr;
+    tr.have = t->have != 0; tr.last = V3(t->last[0], t->last[1], t->last[2]); tr.vel = V3(t->vel[0], t->vel[1], t->vel[2]);
+    tr.push = V3(t->push[0], t->push[1], t->push[2]); tr.weight = t->weight; tr.teleports = t->teleports; tr.steps = t->steps;
+    if (!cs::SpreadFin(tr.last)) tr.have = false;
+    if (!cs::SpreadFin(tr.push)) tr.push = V3(0, 0, 0);
+    cs::FlightAirSpec sp;
+    if (in->k > 0.0f) sp.k = in->k;
+    if (in->capG > 0.0f) sp.capG = in->capG;
+    if (in->easeS > 0.0f) sp.easeS = in->easeS;
+    const V3 r = cs::FlightAirPush(tr, sp, V3(in->p[0], in->p[1], in->p[2]), V3(in->fwd[0], in->fwd[1], in->fwd[2]), in->flying != 0, in->mps, in->upm, in->dt);
+    t->have = tr.have ? 1 : 0;
+    t->last[0] = tr.last.x; t->last[1] = tr.last.y; t->last[2] = tr.last.z; t->vel[0] = tr.vel.x; t->vel[1] = tr.vel.y; t->vel[2] = tr.vel.z;
+    t->push[0] = tr.push.x; t->push[1] = tr.push.y; t->push[2] = tr.push.z; t->weight = tr.weight;
+    t->teleports = (leaf_i32)(tr.teleports > 2000000000L ? 2000000000L : tr.teleports); t->steps = (leaf_i32)(tr.steps > 2000000000L ? 2000000000L : tr.steps);
+    out3[0] = r.x; out3[1] = r.y; out3[2] = r.z;
+    return LEAF_OK;
+}
+
+// ---- ABI 21: flight poses (CapeRig.h MakeFlight / FlightSpread, CapeStep.h FlightUpdate)
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_grid_flight(leaf_cape* c, leaf_i32 g, const leaf_cape_flight_cfg* cfg)
+{
+    if (!c || g < -1 || g >= (int)c->grids.size() || (cfg && cfg->size != sizeof(leaf_cape_flight_cfg)))
+        return BadArg("leaf_cape_set_grid_flight: a cape, -1 <= g < grids, cfg NULL or size set");
+    return Guard([&]() -> int {
+        namespace cr = caperig; namespace cs = capestep;
+        if (c->flight.size() != c->grids.size()) c->flight.assign(c->grids.size(), cr::FlightGrid());
+        const int g0 = g < 0 ? 0 : g, g1 = g < 0 ? (int)c->grids.size() : g + 1;
+        std::string firstWhy;
+        for (int k = g0; k < g1; ++k)
+        {
+            cr::FlightGrid fg;
+            if (cfg)
+            {
+                const bool spreads = k < (int)c->feel.size() && c->feel[k].spread && c->spread[k].on;
+                const V3 cd(cfg->cruise[0], cfg->cruise[1], cfg->cruise[2]), dd(cfg->dive[0], cfg->dive[1], cfg->dive[2]);
+                std::string why;
+                if (!spreads) why = "flight: the grid needs a spread first (leaf_cape_set_grid with spread = 1)";
+                else cr::MakeFlight(c->grids[k], c->spread[k], cfg->hasCruise ? &cd : 0, cfg->hasDive ? &dd : 0, fg, why);
+                if (!fg.on && firstWhy.empty() && (g >= 0 || spreads)) firstWhy = "grid '" + c->grids[k].name + "': " + why;
+                if (fg.on)
+                {
+                    cs::FlightSpec sp;
+                    sp.easeS = cfg->easeS; sp.hoverHz = cfg->hoverHz; sp.hoverDeg = cfg->hoverDeg; sp.cruiseHz = cfg->cruiseHz; sp.cruiseDeg = cfg->cruiseDeg;
+                    sp.fadeFromMps = cfg->fadeFromMps; sp.fadeToMps = cfg->fadeToMps;   // FlightUpdate clamps every one (junk -> its default / range)
+                    c->fspec = sp;
+                }
+            }
+            c->flight[k] = fg;
+        }
+        c->anyFlight = false; for (size_t k = 0; k < c->flight.size(); ++k) if (c->flight[k].on) c->anyFlight = true;
+        if (!c->anyFlight) c->fdrive = cs::FlightDrive();
+        if (!firstWhy.empty()) { SetErr(firstWhy); return LEAF_E_FAILED; }
+        return LEAF_OK;
+    });
+}
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_flight(leaf_cape* c, leaf_i32 mode, float mps)
+{
+    if (!c) { SetErr("leaf_cape_set_flight: no handle"); return LEAF_E_ARG; }
+    c->flyMode = (mode >= LEAF_FLY_GROUND && mode <= LEAF_FLY_GLIDE) ? mode : LEAF_FLY_GROUND;
+    c->flyMps = (mps == mps && mps >= 0.0f && mps < 1000.0f) ? mps : 0.0f;
+    return LEAF_OK;
+}
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_flight_state(const leaf_cape* c, float* out6)
+{
+    if (!c || !out6) { SetErr("leaf_cape_flight_state: a cape and 6 floats"); return LEAF_E_ARG; }
+    for (int i = 0; i < 4; ++i) out6[i] = c->fdrive.mix.w[i];
+    out6[4] = c->fdrive.mix.flapDeg; out6[5] = c->fdrive.hz;
+    return LEAF_OK;
+}
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_spread_state(const leaf_cape* c, leaf_i32 g, float* out3)
+{
+    if (!c || !out3 || g < 0 || g >= (int)c->grids.size()) { SetErr("leaf_cape_spread_state: a cape, 0 <= g < grids and 3 floats"); return LEAF_E_ARG; }
+    out3[0] = c->drive.amount; out3[1] = c->drive.speed;
+    out3[2] = (g < (int)c->feel.size() && c->feel[g].spread) ? c->spread[g].turnDeg : 0.0f;
+    return LEAF_OK;
+}
+
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_grid_points(const leaf_cape* c, leaf_i32 g, float* xyz, leaf_i32 n)
 {
     if (!c || g < 0 || g >= (int)c->grids.size() || !xyz || n != c->grids[g].n * 3) { SetErr("leaf_cape_grid_points: 0 <= g < grids and n = cells x 3"); return LEAF_E_ARG; }
+    if (c->solver == LEAF_SOLVER_XPBD)
+    {
+        if (!c->xini[g]) { memset(xyz, 0, sizeof(float) * n); return LEAF_OK; }
+        for (int i = 0; i < c->grids[g].n; ++i) O3(c->xcl[g].Pos(i), xyz + 3 * i);
+        return LEAF_OK;
+    }
     if (!c->ini[g]) { memset(xyz, 0, sizeof(float) * n); return LEAF_OK; }
     for (int i = 0; i < c->grids[g].n; ++i) O3(c->cl[g].Pos(i), xyz + 3 * i);
     return LEAF_OK;
@@ -1805,6 +2134,14 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_counters(const leaf_cape* c, leaf_cape
         o->gridFrontToBack += n.frontToBack; o->gridTetherClamps += n.tetherClamps; o->gridGroundHits += n.groundHits; o->gridLiftClamps += n.liftClamps;
         o->gridFrontClamps += n.frontClamps; o->gridHoldSteps += n.holdSteps; o->gridLeashClamps += n.leashClamps; o->gridLegHard += n.legHard;
         o->gridFlutterSteps += n.flutterSteps; o->gridWindFlutterSteps += n.windFlutterSteps; o->gridBad += n.badPins + n.badColliders + n.badInit + n.badTargets;
+    }
+    for (size_t g = 0; g < c->xcl.size(); ++g)
+    {
+        const XpbdClothCounters& n = c->xcl[g].n;
+        o->gridSubsteps += n.substeps; o->gridSnaps += n.snaps; o->gridResetsJump += n.resetsJump; o->gridResetsNaN += n.resetsNaN;
+        o->gridCapPushes += n.capPushes + n.virtualPushes;
+        o->gridFrontToBack += n.frontToBack; o->gridTetherClamps += n.tetherClamps; o->gridGroundHits += n.groundHits;
+        o->gridHoldSteps += n.holdSteps; o->gridBad += n.badPins + n.badColliders + n.badInit + n.badTargets;
     }
     for (size_t h = 0; h < c->st.size(); ++h)
     {
@@ -1864,6 +2201,10 @@ LEAF_API leaf_cape* LEAF_CALL leaf_cape_create_palette(const unsigned char* rigS
             c->parent[i] = sd.bones[i].parent;
             c->localP[i] = V3(sd.bones[i].pos[0], sd.bones[i].pos[1], sd.bones[i].pos[2]);
             c->localQ[i] = caperig::Quat(sd.bones[i].rot[0], sd.bones[i].rot[1], sd.bones[i].rot[2], sd.bones[i].rot[3]);
+            // 2026-11-30: a rig bone that is neither a cell nor a link and is named like a bone of the body skeleton IS a body bone, whatever
+            // its prefix. Kenshi's female skeleton has two without "Bip01" (L Boob / R Boob); IsBodyBone's prefix rule left them OTHER, so the
+            // palette counted them as cloth (48 + 2) and every female hand rig was refused on Meitou (the C# side matches body bones by name).
+            if (c->role[i] == LEAF_CAPE_ROLE_OTHER && c->bodySk.Find(sd.bones[i].name.c_str()) >= 0) c->role[i] = LEAF_CAPE_ROLE_BODY;
             if (c->role[i] == LEAF_CAPE_ROLE_BODY)
             {
                 const int b = c->bodySk.Find(sd.bones[i].name.c_str());
@@ -1958,10 +2299,55 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_extra_caps(leaf_cape* c, const leaf_bo
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_reset(leaf_cape* c)
 {
     if (!c) { SetErr("leaf_cape_reset: no handle"); return LEAF_E_ARG; }
-    for (size_t g = 0; g < c->ini.size(); ++g) { c->ini[g] = 0; c->blend[g].Forget(); }
+    for (size_t g = 0; g < c->ini.size(); ++g) { c->ini[g] = 0; c->xini[g] = 0; c->blend[g].Forget(); }
     for (size_t h = 0; h < c->sini.size(); ++h) c->sini[h] = 0;
     c->lying = false; ++c->resets;
+    c->drive = capestep::SpreadDrive();   // ABI 20: a fresh speed measure (the amount folds back from 0)
+    c->fdrive = capestep::FlightDrive();  // ABI 21: back on the ground pose (the host sets the mode again)
+    c->haveClock = false; c->gameDt = -1.0f;
     return LEAF_OK;
+}
+
+// ---- ABI 26: Meitou-only XPBD cloth solver for hand-rigged capes
+LEAF_API void LEAF_CALL leaf_xpbd_params_default(leaf_xpbd_params* o)
+{
+    if (!o) return;
+    const XpbdClothParams P; memset(o, 0, sizeof(*o)); o->size = sizeof(*o);
+    o->stretchComp = P.stretchComp; o->shearComp = P.shearComp; o->bendComp = P.bendComp; o->hemLoose = P.hemLoose;
+    o->strainDamp = P.strainDamp; o->globalDamp = P.globalDamp;
+    o->fabricDensity = P.fabricDensity; o->airDensity = P.airDensity; o->dragCoeff = P.dragCoeff; o->liftCoeff = P.liftCoeff;
+    o->gustAmp = P.gustAmp; o->gustHz = P.gustHz; o->maxAirSpeed = P.maxAirSpeed;
+    o->linInertia = P.linInertia; o->angInertia = P.angInertia; o->centrifugal = P.centrifugal;
+    o->particleRadius = P.particleRadius; o->maxStretch = P.maxStretch; o->capFriction = P.capFriction;
+    o->virtualParticles = P.virtualParticles ? 1 : 0;
+    o->substeps = P.substeps; o->iterations = P.iterations; o->maxSubsteps = P.maxSubsteps;
+    o->maxStep = P.maxStep; o->resetDistance = P.resetDistance;
+}
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_solver(leaf_cape* c, leaf_i32 solver, const leaf_xpbd_params* xp)
+{
+    if (!c || (solver != LEAF_SOLVER_LEGACY && solver != LEAF_SOLVER_XPBD) || (xp && xp->size != sizeof(leaf_xpbd_params)))
+        return BadArg("leaf_cape_set_solver: a cape, solver LEAF_SOLVER_LEGACY / LEAF_SOLVER_XPBD, xp NULL or size set");
+    return Guard([&]() -> int {
+        const bool changed = (c->solver != solver);
+        c->solver = solver;
+        if (solver == LEAF_SOLVER_XPBD) XpbdParamsFromC(xp, c->xpbdParams);
+        if (changed)
+        {
+            for (size_t g = 0; g < c->ini.size(); ++g)
+            {
+                c->ini[g] = 0; c->xini[g] = 0;
+                c->snapsSeen[g] = (solver == LEAF_SOLVER_XPBD) ? c->xcl[g].n.snaps : c->cl[g].n.snaps;
+            }
+        }
+        return LEAF_OK;
+    });
+}
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_solver(const leaf_cape* c)
+{
+    if (!c) { SetErr("leaf_cape_get_solver: no handle"); return LEAF_E_ARG; }
+    return c->solver;
 }
 
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_step_palette(leaf_cape* c, const leaf_cape_params* p, const float* body, leaf_i32 nb, const leaf_cape_palette_in* in,
@@ -2053,7 +2439,18 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step_palette(leaf_cape* c, const leaf_cape
     });
     if (rc != LEAF_OK) { if (rc == LEAF_E_FAULTED) c->dead = true; return rc; }
     memset(&co, 0, sizeof(co)); co.size = sizeof(co);
+    {   // the game seconds since the last palette step, from the host's game clock; a clock that did not advance (a host that
+        // leaves it 0, a paused frame) falls back to the step's dt (0 when paused: the spread holds)
+        const double clk = in->clock;
+        c->gameDt = -1.0f;
+        if (clk == clk && clk > -1e9 && clk < 1e12)
+        {
+            if (c->haveClock) { const double g = clk - c->lastClock; c->gameDt = (g > 0.0 && g < 1.0) ? (float)g : -1.0f; }   // same / older clock: the host's dt
+            c->lastClock = clk; c->haveClock = true;
+        }
+    }
     const int rs = leaf_cape_step(c, p, &ci, &co, NULL, 0);
+    c->gameDt = -1.0f;
     if (rs != LEAF_OK) return rs;
     const int rw = Guard([&]() -> int {
         namespace cr = caperig;
@@ -2089,6 +2486,88 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step_palette(leaf_cape* c, const leaf_cape
     });
     if (rw == LEAF_E_FAULTED) c->dead = true;
     return rw;
+}
+
+
+// ---- ABI 19: body extras (GluteRig.h)
+static void CopyWhy(char* dst, const std::string& s) { size_t n = s.size() < 95 ? s.size() : 95; memcpy(dst, s.c_str(), n); dst[n] = 0; }
+
+LEAF_API leaf_i32 LEAF_CALL leaf_bodyx_build(const leaf_bodyx_in* in, leaf_bodyx_out* out, leaf_bodyx_vw* outVw)
+{
+    if (!in || !out || in->size != sizeof(leaf_bodyx_in) || out->size != sizeof(leaf_bodyx_out) || in->verts < 0 || in->bones < 0 || in->bones > 4096
+        || in->verts > 4000000 || in->triIndices < 0 || (in->verts > 0 && (!in->pos || !in->vw || !outVw)) || (in->bones > 0 && (!in->names || !in->bindPos))
+        || (in->triIndices > 0 && !in->tris) || in->firstExtra < in->bones || in->firstExtra > 60000)
+    { SetErr("leaf_bodyx_build: argument missing, out of range or wrong size"); return LEAF_E_ARG; }
+    return Guard([&]() -> int {
+        using namespace leaf::bodyrig;
+        const leaf_u32 sz = out->size;
+        memset(out, 0, sizeof(*out)); out->size = sz;
+        leaf::autorig::Skeleton s;
+        for (int b = 0; b < in->bones; ++b)
+        {
+            s.name.push_back(in->names[b] ? in->names[b] : "");
+            s.parent.push_back(-1);
+            s.pos.push_back(leaf::V3(in->bindPos[3 * b], in->bindPos[3 * b + 1], in->bindPos[3 * b + 2]));
+            s.rot.push_back(leaf::autorig::Quat());
+        }
+        const Roles r = RolesOf(s);
+        std::vector<leaf::V3> pos(in->verts); std::vector<VW> vw(in->verts);
+        for (int i = 0; i < in->verts; ++i)
+        {
+            pos[i] = leaf::V3(in->pos[3 * i], in->pos[3 * i + 1], in->pos[3 * i + 2]);
+            const leaf_bodyx_vw& a = in->vw[i]; VW& v = vw[i];
+            // only weights on the body's own bones and finite (a broken assignment is left out of the rules, never carried into the copy)
+            const int na = a.n < 0 ? 0 : a.n > 4 ? 4 : a.n;
+            v.n = 0;
+            for (int k = 0; k < na; ++k)
+                if (a.bone[k] >= 0 && a.bone[k] < in->bones && a.w[k] == a.w[k] && a.w[k] > 0.0f && a.w[k] < 1e6f) { v.bone[v.n] = a.bone[k]; v.w[v.n] = a.w[k]; ++v.n; }
+        }
+        std::vector<unsigned> tris; tris.reserve(in->triIndices);
+        for (int k = 0; k < in->triIndices; ++k) tris.push_back(in->tris[k]);
+        for (int i = 0; i < in->verts; ++i) outVw[i] = in->vw[i];
+        int next = in->firstExtra;
+        if (in->glute && in->mesh && RigidBody(in->mesh)) CopyWhy(out->gluteWhy, "a rigid shell (robot / skeleton / crab): no glutes");
+        else if (in->glute)
+        {
+            GluteRegion g = ScoreGlutes(pos, vw, s, r);
+            if (g.ok)
+            {
+                out->glute = 1; out->gluteL = g.countL; out->gluteR = g.countR;
+                out->gluteBind[0] = g.bindL.x; out->gluteBind[1] = g.bindL.y; out->gluteBind[2] = g.bindL.z;
+                out->gluteBind[3] = g.bindR.x; out->gluteBind[4] = g.bindR.y; out->gluteBind[5] = g.bindR.z;
+                for (int i = 0; i < in->verts; ++i)
+                {
+                    if (!(g.score[i] > 0)) continue;
+                    const VW o = BlendGlute(vw[i], g.score[i], g.side[i], r, next, next + 1);
+                    leaf_bodyx_vw& d = outVw[i]; d.n = o.n;
+                    for (int k = 0; k < 4; ++k) { d.bone[k] = k < o.n ? o.bone[k] : -1; d.w[k] = k < o.n ? o.w[k] : 0.0f; }
+                    ++out->changed;
+                }
+                next += 2;
+            }
+            else CopyWhy(out->gluteWhy, g.reason);
+        }
+        if (in->tail)
+        {
+            TailResult t = FindTail(pos, vw, tris, s, r, in->mesh);
+            if (t.ok && (int)t.bones.size() <= LEAF_BODYX_TAIL_MAX)
+            {
+                out->tail = 1; out->tailFirst = next; out->tailBones = (leaf_i32)t.bones.size(); out->tailAnchor = t.anchor;
+                out->tailVerts = (leaf_i32)t.verts.size(); out->tailStub = t.stub ? 1 : 0; out->tailWidth = t.width; out->tailLength = t.length;
+                for (size_t b = 0; b < t.bones.size(); ++b) { out->tailBind[3 * b] = t.bones[b].x; out->tailBind[3 * b + 1] = t.bones[b].y; out->tailBind[3 * b + 2] = t.bones[b].z; }
+                for (size_t k = 0; k < t.verts.size(); ++k)
+                {
+                    const int i = t.verts[k];
+                    const VW o = TailWeights(pos[i], t, next);
+                    leaf_bodyx_vw& d = outVw[i]; d.n = o.n;
+                    for (int q = 0; q < 4; ++q) { d.bone[q] = q < o.n ? o.bone[q] : -1; d.w[q] = q < o.n ? o.w[q] : 0.0f; }
+                    ++out->changed;
+                }
+            }
+            else CopyWhy(out->tailWhy, t.ok ? std::string("too many tail bones") : t.reason);
+        }
+        return LEAF_OK;
+    });
 }
 
 } // extern "C"

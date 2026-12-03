@@ -112,6 +112,9 @@ public sealed unsafe class ClothChar
     /// <summary>The in-game wind push for a wearer (WP-C's provider: (driver, world position, node scale) -> scene units / s^2); null = no wind
     /// (0 is fed, as before). The title has its own (TitleWind).</summary>
     public static Func<ClothChar, Vector3, float, Vector3>? WorldWind;
+    LeafFlightAirTrack _air = FlightAir.NewTrack();   // 2026-11-30: the air of flight (ABI 23) for this wearer
+    /// <summary>The character's id number ((slot &lt;&lt; 32) | generation) from the draw key, for WasdLink.</summary>
+    long IdNum => Key == long.MinValue ? long.MinValue : Game.GameAccess.IdNumber(Game.GameAccess.KeyToId(Key).Slot, Game.GameAccess.KeyToId(Key).Gen);
     public static int WindSteps, WindNonZero;
     static float s_lastWind;
     public static float LastWind => Volatile.Read(ref s_lastWind);
@@ -168,12 +171,13 @@ public sealed unsafe class ClothChar
         }
 
         double t = ClothClock.GameSeconds;
-        float dt;
+        float dt, gameDt = 0f;
         if (!_stepped) { dt = 0; _tLast = t; }
         else
         {
             double d = t - _tLast;
             if (d > 0) _tLast = t; else d = 0;
+            gameDt = (float)d;   // unscaled game seconds: the flight air measures the wearer's speed over these
             dt = (float)d * (dtScale > 0 && float.IsFinite(dtScale) ? dtScale : 1f);
             float cap = _owedSkip ? RateSkipMaxDt : Leaf.MaxDt;   // after rate skips: the plugin's RateAcc cap (WP-B, 2026-11-17)
             _owedSkip = false;
@@ -230,11 +234,18 @@ public sealed unsafe class ClothChar
                 Volatile.Write(ref s_lastWind, w.Length());
             }
         }
+        if (!ClothClock.OnTitle)
+        {   // 2026-11-30: the air of flight while WASD says this wearer flies or glides (the user: the Warlord's cloak "droops down")
+            var (fm, fmps) = WasdLink.ModeForIdNum(IdNum);
+            var air = FlightAir.Push(ref _air, fm, fmps, trans, rot, 10f * sc, gameDt);
+            if (air != Vector3.Zero) { si.Wind[0] += air.X; si.Wind[1] += air.Y; si.Wind[2] += air.Z; }
+        }
         // WP-I (adeb3e8, kind overload 8b5a94f): the window's and the page's settings, re-read exactly per rig kind (garment / pack / head),
         // class, material and worn mesh after a change (the rig's own tuning bit for bit until then). The .lrec header takes the last step's
         // tuning, so replays stay exact.
         var gc = Seg.Cloth;
         var tuning = LeafLive.Tuning(gc.Tuning, gc.Kind, gc.ArmourClass, gc.ArmourMaterial, gc.WornName);
+        if (_air.Weight > 0f) tuning.MaxLiftDeg = FlightAir.LiftCap(tuning.MaxLiftDeg, _air.Weight);   // flying: the cloth may trail level (2026-11-30)
         int rc;
         fixed (float* body = _body, o = _out)
             rc = LeafCore.leaf_driver_step(Driver.DangerousGetHandle(), body, nb, &si, &tuning, o, n);

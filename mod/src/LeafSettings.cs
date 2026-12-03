@@ -15,6 +15,20 @@ public sealed class LeafSettings
     [Setting(Strings.En.CapeWindLabel, Hint = Strings.En.CapeWindHint, Min = 0, Max = 6, Step = 0.1)]
     public float CapeWind { get; set; } = 2.5f;
 
+    /// <summary>Who gets cloth physics (2026-11-30, a player asked for NPC cloth; the user: "Yes, in this update"): "Your characters" = the
+    /// plugin's rule (Lod.PlayersOnly, the default), "Everyone nearby" = every wearer of LEAF cloth among the 6 nearest the camera
+    /// (ClothCandidates.MaxChars), the player's squad counted as nearer. Applies within a few seconds (the candidate scan).</summary>
+    [Setting(Strings.En.ClothOnLabel, Hint = Strings.En.ClothOnHint, Options = ["Your characters", "Everyone nearby"])]
+    public string ClothOn { get; set; } = "Your characters";
+
+    /// <summary>Configurable cap on how many characters nearest the camera are simulated at once (1..64, default 6). Ignored when UncapSimulated is on.</summary>
+    [Setting(Strings.En.MaxSimulatedLabel, Hint = Strings.En.MaxSimulatedHint, Min = 1, Max = 64, Step = 1)]
+    public float MaxSimulatedChars { get; set; } = 6f;
+
+    /// <summary>Remove the cap on how many characters are simulated at once (off by default).</summary>
+    [Setting(Strings.En.UncapSimulatedLabel, Hint = Strings.En.UncapSimulatedHint)]
+    public bool UncapSimulated { get; set; } = false;
+
     /// <summary>The chest spring on female characters (LEAF.ini ChestSpring, default on).</summary>
     [Setting(Strings.En.ChestSpringLabel, Hint = Strings.En.ChestSpringHint)]
     public bool ChestSpring { get; set; } = true;
@@ -22,6 +36,16 @@ public sealed class LeafSettings
     /// <summary>The chest spring's preset (the RE_Kenshi LEAF window's Packs tab: Chest firm / soft / bouncy). Default Soft (LEAF 05df3ea).</summary>
     [Setting(Strings.En.ChestPresetLabel, Hint = Strings.En.ChestPresetHint, Options = ["Firm", "Soft", "Loose"])]
     public string ChestPreset { get; set; } = "Soft";
+
+    /// <summary>The glute spring (LEAF adds two bones to a copy of the body). Default Off
+    /// until the user has seen it in game. Applies to looks built after the change (re-equip, or load).</summary>
+    [Setting(Strings.En.GluteLabel, Hint = Strings.En.GluteHint, Options = ["Off", "Firm", "Soft", "Loose"])]
+    public string GluteSpring { get; set; } = "Off";
+
+    /// <summary>Auto-tails: a race body's rigid tail found by its shape gets bones of its own and swings (the body-chains "tail" spring). Default
+    /// Off. A body's own Sway_ chains or a leaf.json "chains" rule win. Applies to looks built after the change.</summary>
+    [Setting(Strings.En.AutoTailsLabel, Hint = Strings.En.AutoTailsHint)]
+    public bool AutoTails { get; set; }
 
     /// <summary>Backpack strap tassels as cloth (the plugin's PackStraps). Applies to looks built after the change (re-equip the pack).</summary>
     [Setting(Strings.En.BackpackTasselsLabel, Hint = Strings.En.BackpackTasselsHint)]
@@ -64,6 +88,20 @@ public sealed class LeafSettings
     /// <summary>Pack sway (LEAF.ini PackSway; the Packs page's On / Off). Applied by the pack package (WP-E).</summary>
     [Setting(Strings.En.PackSwayLabel, Hint = Strings.En.PackSwayHint)]
     public bool PackSway { get; set; } = true;
+
+    /// <summary>How cloth moves (the user, 2026-11-23 / 11-27: the stepped look is "a nice looking bug that could be a toggleable feature"):
+    /// Smooth (default) every drawn frame; Stop-motion in beats of game time at any distance; Stepped with distance = the look before the fix
+    /// (the plugin's 30 / 15 Hz LOD frame skipping, stronger further out). PZA's Post-FX pixel looks can switch it later.</summary>
+    [Setting(Strings.En.ClothMotionLabel, Hint = Strings.En.ClothMotionHint, Options = ["Smooth", "Stop-motion", "Stepped with distance"])]
+    public string ClothMotion { get; set; } = "Smooth";
+
+    /// <summary>Stop-motion's beats per game second (4..30, default 12).</summary>
+    [Setting(Strings.En.StopMotionFpsLabel, Hint = Strings.En.StopMotionFpsHint, Min = 4, Max = 30, Step = 1)]
+    public float StopMotionFps { get; set; } = 12f;
+
+    /// <summary>Hand-rigged cape cloth solver (ABI 26 A/B toggle): XPBD (XpbdCloth, default) or Legacy (GridCloth).</summary>
+    [Setting(Strings.En.CapeSolverLabel, Hint = Strings.En.CapeSolverHint, Options = ["XPBD", "Legacy"])]
+    public string CapeSolver { get; set; } = "XPBD";
 
     /// <summary>The window's language: Meitou's own ("auto") or one of LEAF's four.</summary>
     [Setting(Strings.En.LangLabel, Hint = Strings.En.LangHint, Options = ["auto", "en", "ru", "zh", "ja"])]

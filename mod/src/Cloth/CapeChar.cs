@@ -34,6 +34,11 @@ public sealed unsafe class CapeChar
     Vector3 _origin; bool _haveOrigin;
     object? _extraKey; bool _extraSet;
     object? _state;
+    bool _hasFlight;   // a grid has leaf.json flight poses (ABI 21): ask WasdLink each step
+    LeafFlightAirTrack _air = FlightAir.NewTrack();   // 2026-11-30: the air of flight (ABI 23) for this wearer
+    int _solver = LeafCore.SolverLegacy;              // 2026-12-01: ABI 26 active solver on this cape handle (leafcore starts Legacy; Step syncs to Solver)
+    public static volatile int Solver = LeafCore.SolverXpbd;
+    public static int SolverOf(string? choice) => string.Equals(choice, "Legacy", StringComparison.Ordinal) ? LeafCore.SolverLegacy : LeafCore.SolverXpbd;
     public bool Off; public string OffWhy = "";
     public int Steps, Written, Refused, Frozen;
     public LeafCapeOut LastOut;
@@ -92,11 +97,65 @@ public sealed unsafe class CapeChar
             var info = new LeafCapeInfo { Size = (uint)sizeof(LeafCapeInfo) };
             LeafCore.leaf_cape_get_info(c, &info);
             var cc = new CapeChar(ext, seg, asset, h, nb, nc, row, id);
+            cc._hasFlight = ApplyLeafJson(c, info.Grids, seg.Spec.WornName, id);
             Leaf.LogRule("cape up", Strings.Format("log.cape_up", id, seg.Spec.WornName, nb + nc, info.Grids, info.Chains, nc, info.Body == 1 ? "BODY" : "LOCAL"));
             if (moved > 0) Leaf.Log(Strings.Format("log.cape_rows", id, seg.Spec.WornName, moved));
             return cc;
         }
         catch (Exception e) { Leaf.Exception("cape create", e); return null; }
+    }
+
+    // ---- leaf.json on the cape's grids (ABI 19, 2026-11-28, PZA's Valkyrie Harness: the wings "flapping around too much" at Lively,
+    // and should "fan out like an angel" on a run): the rule's tuning per grid (item keys, then "rigs"."*", then the grid's own) and
+    // its spread, given to leafcore; the step puts them on top of the player's settings (CapeStep.h ApplyFeel / SpreadUpdate).
+    // 2026-11-29: + the flight poses (leaf.json "flight", ABI 21) on the spreading grids; true when any grid got them (the step then asks
+    // WasdLink for the wearer's flight mode).
+    static bool ApplyLeafJson(nint c, int grids, string worn, string id)
+    {
+        var rule = LeafJsonRules.Find(worn, null, out var from);
+        float* st = stackalloc float[3];
+        bool anyFlight = false;
+        if (rule is null || (rule.Tuning is null && rule.Rigs is null && rule.Spread is null)) return false;
+        for (int g = 0; g < grids; g++)
+        {
+            string name = System.Runtime.InteropServices.Marshal.PtrToStringAnsi(LeafCore.leaf_cape_grid_name(c, g)) ?? "";
+            var t = LeafJsonRules.RuleTuning.Merge(rule.Tuning, rule.Rigs?.GetValueOrDefault("*"), rule.Rigs?.GetValueOrDefault(name));
+            System.Numerics.Vector3 dir = default;
+            bool spread = rule.Spread is { } sp0 && sp0.Rigs.TryGetValue(name, out dir);
+            if (!t.Any && !spread) continue;
+            var cfg = new LeafCapeGridCfg { Size = (uint)sizeof(LeafCapeGridCfg) };
+            if (t.Stiffness is { } s) { cfg.Has |= LeafCore.FeelStiff; cfg.Stiffness = s; }
+            if (t.Looseness is { } l) { cfg.Has |= LeafCore.FeelLoose; cfg.Looseness = l; }
+            if (t.WindDrag is { } w) { cfg.Has |= LeafCore.FeelDrag; cfg.WindDrag = w; }
+            if (t.MaxSwing is { } m) { cfg.Has |= LeafCore.FeelSwing; cfg.MaxSwing = m; }
+            if (t.Gravity is { } gr) { cfg.Has |= LeafCore.FeelGravity; cfg.Gravity = gr; }
+            if (spread && rule.Spread is { } sp)
+            {
+                cfg.Spread = 1; cfg.Dir[0] = dir.X; cfg.Dir[1] = dir.Y; cfg.Dir[2] = dir.Z;
+                cfg.HoldSpread = sp.Hold; cfg.FromMps = sp.FromMps; cfg.FullMps = sp.FullMps; cfg.EaseS = sp.EaseS;
+            }
+            int rc = LeafCore.leaf_cape_set_grid(c, g, &cfg);
+            LeafCore.leaf_cape_spread_state(c, g, st);
+            var inv = CultureInfo.InvariantCulture;
+            string feel = string.Join(", ", new[] { t.Stiffness is { } a ? "stiffness " + a.ToString("0.##", inv) : null, t.Looseness is { } b ? "looseness " + b.ToString("0.##", inv) : null,
+                t.MaxSwing is { } e ? "max_swing " + e.ToString("0", inv) : null, t.Gravity is { } f ? "gravity " + f.ToString("0.##", inv) : null, t.WindDrag is { } h ? "wind_drag " + h.ToString("0.##", inv) : null }.Where(x => x is not null));
+            string spr = !spread ? "-" : rc == LeafCore.Ok ? $"on, full turn {st[2].ToString("0", inv)} deg, {rule.Spread!.FromMps.ToString("0.#", inv)}-{rule.Spread.FullMps.ToString("0.#", inv)} m/s" : "REFUSED: " + LeafCore.LastError();
+            Leaf.LogRule("cape leaf.json", Strings.Format("log.cape_grid", id, worn, name, from ?? "?", feel.Length > 0 ? feel : "-", spr));
+            if (spread && rc == LeafCore.Ok && rule.Flight is { } fl)
+            {
+                var fc = new LeafCapeFlightCfg { Size = (uint)sizeof(LeafCapeFlightCfg), EaseS = fl.EaseS, HoverHz = fl.HoverHz, HoverDeg = fl.HoverDeg,
+                                                 CruiseHz = fl.CruiseHz, CruiseDeg = fl.CruiseDeg, FadeFromMps = fl.FadeFromMps, FadeToMps = fl.FadeToMps };
+                if (fl.Cruise.TryGetValue(name, out var cv)) { fc.HasCruise = 1; fc.Cruise[0] = cv.X; fc.Cruise[1] = cv.Y; fc.Cruise[2] = cv.Z; }
+                if (fl.Dive.TryGetValue(name, out var dv)) { fc.HasDive = 1; fc.Dive[0] = dv.X; fc.Dive[1] = dv.Y; fc.Dive[2] = dv.Z; }
+                int frc = LeafCore.leaf_cape_set_grid_flight(c, g, &fc);
+                if (frc == LeafCore.Ok) anyFlight = true;
+                string fs = frc == LeafCore.Ok
+                    ? $"on (cruise {(fc.HasCruise == 1 ? "own" : "= open")}, dive {(fc.HasDive == 1 ? "own" : "= cruise")}; hover {fl.HoverHz.ToString("0.#", inv)} Hz x {fl.HoverDeg.ToString("0", inv)} deg, cruise {fl.CruiseHz.ToString("0.#", inv)} Hz x {fl.CruiseDeg.ToString("0", inv)} deg)"
+                    : "REFUSED: " + LeafCore.LastError();
+                Leaf.LogRule("cape flight", Strings.Format("log.cape_flight", id, worn, name, fs));
+            }
+        }
+        return anyFlight;
     }
 
     // ---- settings: the user's LEAF.ini copy at the page's Liveliness (as the plugin's CapeParams), re-read on a new LeafLive generation
@@ -145,11 +204,12 @@ public sealed unsafe class CapeChar
             if (bones.Length < _nb || bones.Length < Seg.Base + _nc) { Refused++; return; }
             if (!Matrix4x4.Decompose(world, out var wsc, out var wrot, out var wtrans) || !float.IsFinite(wtrans.X + wtrans.Y + wtrans.Z + wsc.Y)) { Refused++; return; }
             double t = ClothClock.GameSeconds;
-            float dt;
+            float dt, gameDt = 0f;
             if (!_stepped) { dt = 0; _tLast = t; }
             else
             {
                 double d = t - _tLast; if (d > 0) _tLast = t; else d = 0;
+                gameDt = (float)d;   // unscaled game seconds: the flight air measures the wearer's speed over these
                 dt = MathF.Min((float)d * (dtScale > 0 && float.IsFinite(dtScale) ? dtScale : 1f), Leaf.MaxDt);   // dtScale = WP-B's cloth speed cap
             }
             if (!_haveOrigin || Vector3.Distance(wtrans, _origin) > Leaf.RebaseDistance)
@@ -183,14 +243,30 @@ public sealed unsafe class CapeChar
             };
             inp.P[0] = p.X; inp.P[1] = p.Y; inp.P[2] = p.Z; inp.Q[0] = wrot.W; inp.Q[1] = wrot.X; inp.Q[2] = wrot.Y; inp.Q[3] = wrot.Z;
             // wind: the title's own (TitleWind), else the world's (WP-C, per wearer with the indoor fade), else none
-            Vector3 wind = ClothClock.OnTitle ? TitleWind.Push(t, wsc.Y)
+            bool onTitleNow = ClothClock.OnTitle;
+            Vector3 wind = onTitleNow ? TitleWind.Push(t, wsc.Y)
                          : WorldWindFor is { } wf && _state is not null ? wf(_state, wtrans, wsc.Y)
                          : WorldWind is { } ww ? ww(wtrans, wsc.Y) : Vector3.Zero;
             if (!float.IsFinite(wind.X + wind.Y + wind.Z)) wind = Vector3.Zero;
+            int flyMode = LeafCore.FlyGround; float flyMps = 0f;
+            if (!onTitleNow && _state is not null) (flyMode, flyMps) = WasdLink.ModeFor(_state);
+            if (!onTitleNow)
+            {   // 2026-11-30: the air of flight while WASD says this wearer flies or glides (/ CapeWind: the step multiplies it back)
+                var air = FlightAir.Push(ref _air, flyMode, flyMps, wtrans, wrot, 10f * wsc.Y, gameDt, inp.CapeWind);
+                if (air != Vector3.Zero) wind += air;
+            }
             inp.Wind[0] = wind.X; inp.Wind[1] = wind.Y; inp.Wind[2] = wind.Z;
             bool windFed = wind != Vector3.Zero, onTitle = ClothClock.OnTitle;
             var info = new LeafCapeOut { Size = (uint)sizeof(LeafCapeOut) };
             int rc;
+            int wantSolver = Solver;
+            if (wantSolver != _solver)
+            {
+                int src = LeafCore.leaf_cape_set_solver(_h.DangerousGetHandle(), wantSolver, null);
+                if (src == LeafCore.Ok) _solver = wantSolver;
+            }
+            if (_hasFlight)   // 2026-11-29: the wearer's flight mode from PZA's WASD & Controller Support (ground when it is missing / the wearer walks)
+                LeafCore.leaf_cape_set_flight(_h.DangerousGetHandle(), flyMode, flyMps);
             fixed (float* body = _body, o = _out) rc = LeafCore.leaf_cape_step_palette(_h.DangerousGetHandle(), &prm, body, _nb, &inp, o, _nb + _nc, &info);
             if (rc != LeafCore.Ok)
             {

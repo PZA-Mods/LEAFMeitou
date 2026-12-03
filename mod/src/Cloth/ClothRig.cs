@@ -81,7 +81,10 @@ public sealed class ExtRig
     /// <summary>Bead segments (WP-F), after the cloth segments' handles; empty when the look wears no beads.</summary>
     public BeadSegment[] Beads = [];
     public ClothRig Cloth => Segments[0].Cloth;
-    public required int Nb, Nc;   // body bones; ALL cloth bones of all segments
+    public required int Nb, Nc;   // body bones; ALL cloth bones of all segments (the body extras included)
+    /// <summary>Body extras (glutes, auto-tail; BodyExtras.cs): their bones sit at ExtrasBase.. (= Nb), before every garment's; null: none.</summary>
+    public BodyExtrasSpec? Extras;
+    public int ExtrasBase;
     /// <summary>Handle -> group index (grid / chain) and parent name, for the leaf-dump rows.</summary>
     public required int[] Group;
     public required string[] GroupName;
@@ -111,9 +114,9 @@ public static class RigStore
     /// <summary>kind: LeafCore.KindGarment / KindPack / KindHead (leaf_settings_from_ini's kind, ABI 9).</summary>
     /// <param name="find">the game's resource lookup (CharacterRigs.Find) for the skeleton the worn mesh links; null = the garment's own folder only.</param>
     public static ClothRig? Cloth(string wornPath, string bodySkelName, string bodySkelPath, int kind = LeafCore.KindGarment, int armourClass = -1, int armourMaterial = -1,
-                                  Func<string, string?>? find = null, bool forceSheet = false) =>
-        s_cloth.GetOrAdd(wornPath + "|" + bodySkelName + "|k" + kind + "|" + armourClass + "|" + armourMaterial + (forceSheet ? "|fs" : ""),
-            _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial, find, forceSheet))).Value;
+                                  Func<string, string?>? find = null, bool forceSheet = false, int pinMode = 0, bool wrapGrids = false) =>
+        s_cloth.GetOrAdd(wornPath + "|" + bodySkelName + "|k" + kind + "|" + armourClass + "|" + armourMaterial + (forceSheet ? "|fs" : "") + (pinMode > 0 ? "|p" + pinMode : "") + (wrapGrids ? "|wr" : ""),
+            _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial, find, forceSheet, pinMode, wrapGrids))).Value;
 
     /// <summary>The skeleton the worn mesh links, when it is not the body's: (link name, file bytes). The plugin (AutoClothBones.cpp) reads it
     /// through Kenshi's resource system and the sandbox from the garment's folder; leafcore then maps the garment's weights to the body by bone
@@ -144,15 +147,18 @@ public static class RigStore
     public static ExtRig? Extended(SkeletonRig body, IReadOnlyList<ClothRig> cloths) => Extended(body, cloths, []);
 
     /// <summary>The body rig extended by garments' cloth bones, then bead segments' bones (once per body rig object, stem list and bead list).</summary>
-    public static ExtRig? Extended(SkeletonRig body, IReadOnlyList<ClothRig> cloths, IReadOnlyList<BeadSpec> beads)
+    public static ExtRig? Extended(SkeletonRig body, IReadOnlyList<ClothRig> cloths, IReadOnlyList<BeadSpec> beads) => Extended(body, cloths, beads, null);
+
+    /// <summary>The same, with the body extras' bones first (right after the body's own; every garment's bones move up by their count).</summary>
+    public static ExtRig? Extended(SkeletonRig body, IReadOnlyList<ClothRig> cloths, IReadOnlyList<BeadSpec> beads, BodyExtrasSpec? extras)
     {
         var table = s_ext.GetValue(body, _ => new ConcurrentDictionary<string, Lazy<ExtRig?>>(StringComparer.Ordinal));
         var list = cloths.ToArray(); var bl = beads.ToArray();
-        string key = string.Join("+", list.Select(c => c.Stem)) + "|" + string.Join("+", bl.Select(b => $"{b.Kind}:{b.RigMeshPath}:{b.Bones.Length}"));
-        return table.GetOrAdd(key, _ => new Lazy<ExtRig?>(() => MakeExt(body, list, bl))).Value;
+        string key = string.Join("+", list.Select(c => c.Stem)) + "|" + string.Join("+", bl.Select(b => $"{b.Kind}:{b.RigMeshPath}:{b.Bones.Length}")) + "|" + (extras?.RigMeshPath ?? "");
+        return table.GetOrAdd(key, _ => new Lazy<ExtRig?>(() => MakeExt(body, list, bl, extras))).Value;
     }
 
-    static unsafe ClothRig? MakeCloth(string wornPath, string bodySkelName, string bodySkelPath, int kind, int armourClass, int armourMaterial, Func<string, string?>? find, bool forceSheet = false)
+    static unsafe ClothRig? MakeCloth(string wornPath, string bodySkelName, string bodySkelPath, int kind, int armourClass, int armourMaterial, Func<string, string?>? find, bool forceSheet = false, int pinMode = 0, bool wrapGrids = false)
     {
         bool pack = kind == LeafCore.KindPack;
         string worn = Path.GetFileName(wornPath);
@@ -179,6 +185,8 @@ public static class RigStore
                 }
         }
         if (forceSheet) prm.ForceSheet = 1;
+        if (pinMode > 0) prm.PinMode = pinMode;
+        if (wrapGrids) prm.WrapGrids = 1;
         if (pack && prm.PackStraps == 0) { prm.PackStraps = 1; Leaf.Log(Strings.Format("log.rig_override", worn, "packStraps 0 -> 1 (a backpack: strap tassels only)")); }
 
         // Per-garment rig params (Garments.ParamOverride): the poncho is a shoulder garment, cloth from the chest down (fromY 6).
@@ -272,10 +280,10 @@ public static class RigStore
         File.Move(tmp, path, overwrite: true);
     }
 
-    static ExtRig? MakeExt(SkeletonRig body, ClothRig[] cloths, BeadSpec[] beads)
+    static ExtRig? MakeExt(SkeletonRig body, ClothRig[] cloths, BeadSpec[] beads, BodyExtrasSpec? extras = null)
     {
         string who = string.Join(" + ", cloths.Select(c => c.WornName).Concat(beads.Select(b => b.WornName))) + " on " + (cloths.Length > 0 ? cloths[0].BodySkelName : "the body skeleton");
-        int nb = cloths.Length > 0 ? cloths[0].Nb : body.BoneCount, nc = cloths.Sum(c => c.Nc) + beads.Sum(b => b.Bones.Length);
+        int nb = cloths.Length > 0 ? cloths[0].Nb : body.BoneCount, nc = cloths.Sum(c => c.Nc) + beads.Sum(b => b.Bones.Length) + (extras?.Count ?? 0);
         string Skip(string why)
         {
             Leaf.Log(Strings.Format("log.rig_skip", who, why));
@@ -288,6 +296,23 @@ public static class RigStore
         var clothBones = new List<OgreBone>(nc);
         var segs = new Segment[cloths.Length];
         int baseH = nb, match = 0;
+        if (extras is not null)
+        {   // the body extras first: local bind = the parent's model-space bind undone (the extras' own model rotation is the identity)
+            var model = new Vector3[extras.Count];
+            for (int i = 0; i < extras.Count; i++)
+            {
+                var (name, par, bind) = extras.Bones[i];
+                int p = par >= 0 ? par : nb + (-par - 1);
+                if (p < 0 || p >= nb + i) { Skip($"body extra '{name}' has parent {par} (must be a body bone or an earlier extra)"); return null; }
+                Vector3 pPos = p < nb ? body.BindPosition[p] : model[p - nb];
+                Quaternion pRot = p < nb ? Quaternion.Inverse(body.BindRotationInverse[p]) : Quaternion.Identity;
+                var undo = Quaternion.Inverse(pRot);
+                model[i] = bind;
+                clothBones.Add(new OgreBone { Name = name, Handle = (ushort)(nb + i), Parent = (ushort)p, Position = Vector3.Transform(bind - pPos, undo),
+                    Orientation = undo, Scale = Vector3.One, HasScale = false });
+            }
+            baseH = nb + extras.Count;   // every garment's cloth bones move up by the extras' count (MeshRemap.Shift below)
+        }
         float dpos = 0, drot = 0;
         for (int si = 0; si < cloths.Length; si++)
         {
@@ -406,7 +431,7 @@ public static class RigStore
 
         foreach (var bsg in bsegs) for (int h = bsg.Base; h < bsg.Base + bsg.Count; h++) pinned[h] = false;   // WP-F: no bead bone is pinned
         var er = new ExtRig { Rig = rig, Body = body, Segments = segs, Beads = bsegs, Nb = nb, Nc = nc, Group = group, GroupName = [.. groupName], ParentName = parentName,
-            Pinned = pinned, BindRotation = bindRot };
+            Pinned = pinned, BindRotation = bindRot, Extras = extras, ExtrasBase = nb };
         ByRig.AddOrUpdate(rig, er);
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         Leaf.Log(Strings.Format("log.rig_ext", cloths.Length > 0 ? cloths[0].BodySkelName : "body", string.Join(" + ", cloths.Select(c => Path.GetFileName(c.RigSkeletonPath)).Concat(bsegs.Select(b => b.Spec.Kind + " beads"))), nb, nc, nb + nc,

@@ -24,6 +24,10 @@ public struct LeafRigParams
     public int BodysuitStill;
     /// <summary>ABI 18: LooseParams::forceSheet (leaf.json "cloak": true whole-garment draped cloak sheet; default 0).</summary>
     public int ForceSheet;
+    /// <summary>ABI 25: LooseParams::pinMode (0 legacy, 1 auto, 2 top, 3 rigid; leaf.json "pin").</summary>
+    public int PinMode;
+    /// <summary>ABI 25: Params::wrapGrids (1 = seamless 360-deg cylindrical grid; leaf.json "wrap": true).</summary>
+    public int WrapGrids;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -154,6 +158,24 @@ public unsafe struct LeafDecideInfo
 }
 
 [StructLayout(LayoutKind.Sequential)]
+/// <summary>ABI 19 (leaf_bodyx_*): one vertex's skin weights (up to 4).</summary>
+public unsafe struct LeafBodyxVw { public int N; public fixed int Bone[4]; public fixed float W[4]; }
+
+/// <summary>ABI 19: the body copy's input (GluteRig.h: the glute region and auto-tails).</summary>
+public unsafe struct LeafBodyxIn
+{
+    public uint Size; public int Verts; public float* Pos; public LeafBodyxVw* Vw; public int TriIndices; public uint* Tris;
+    public int Bones; public byte** Names; public float* BindPos; public byte* Mesh; public int Glute, Tail; public int FirstExtra;
+}
+
+/// <summary>ABI 19: what leaf_bodyx_build found.</summary>
+public unsafe struct LeafBodyxOut
+{
+    public uint Size; public int Glute, GluteL, GluteR; public fixed float GluteBind[6];
+    public int Tail, TailFirst, TailBones, TailAnchor, TailVerts, TailStub; public fixed float TailBind[18]; public float TailWidth, TailLength;
+    public int Changed; public fixed byte GluteWhy[96]; public fixed byte TailWhy[96];
+}
+
 public struct LeafChestParams
 {
     public uint Size;
@@ -412,6 +434,71 @@ public struct LeafCapeParams
     public float StrandGravity, StrandDamp, StrandAirDrag, StrandMass, StrandMaxBend, StrandRootBend, StrandStretch, StrandHang, StrandHold, StrandHoldBody;
 }
 
+/// <summary>ABI 19 (2026-11-28): leaf.json on one hand-rig grid (leafcore.h leaf_cape_grid_cfg): the feel (Has = LeafCore.Feel*) and the spread.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct LeafCapeGridCfg
+{
+    public uint Size, Has;
+    public float Stiffness, Looseness, WindDrag, MaxSwing, Gravity;
+    public int Spread;
+    public fixed float Dir[3];
+    public float HoldSpread, FromMps, FullMps, EaseS;
+}
+
+/// <summary>ABI 21 (2026-11-29): one grid's flight poses + the cape's flight spec (leafcore.h leaf_cape_flight_cfg).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct LeafCapeFlightCfg
+{
+    public uint Size;
+    public int HasCruise, HasDive;
+    public fixed float Cruise[3];
+    public fixed float Dive[3];
+    public float EaseS, HoverHz, HoverDeg, CruiseHz, CruiseDeg, FadeFromMps, FadeToMps;
+}
+
+/// <summary>ABI 23 (2026-11-30): one wearer's flight-air state, owned by the caller (leafcore.h leaf_flight_air_track).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct LeafFlightAirTrack
+{
+    public uint Size;
+    public int Have;
+    public fixed float Last[3];
+    public fixed float Vel[3];
+    public fixed float Push[3];
+    public float Weight;
+    public int Teleports, Steps;
+}
+
+/// <summary>ABI 24 (2026-11-30): one sail's sway state, owned by the caller (leafcore.h leaf_sail_track).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct LeafSailTrack
+{
+    public uint Size;
+    public fixed float Phase[7];
+    public float Pitch, Roll, EdgeAmp, Edge;
+    public int Steps;
+}
+
+/// <summary>ABI 24: leafcore.h leaf_sail_in.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct LeafSailIn
+{
+    public uint Size;
+    public float Air, Wind, Dt;
+}
+
+/// <summary>ABI 23: leafcore.h leaf_flight_air_in.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct LeafFlightAirIn
+{
+    public uint Size;
+    public fixed float P[3];
+    public fixed float Fwd[3];
+    public int Flying;
+    public float Mps, Upm, Dt;
+    public float K, CapG, EaseS;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct LeafCapeInfo
 {
@@ -560,7 +647,7 @@ public static unsafe class LeafCore
 {
     const string Dll = "leafcore";
 
-    public const uint AbiVersion = 18;   // 2: + leaf_chest_*; 3: + leaf_decide_mesh, per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*; 5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*, leaf_necklace_*, leaf_inertia_*; 8: + leaf_beads_mesh, leaf_free; 9: headwear tails (kind 2, chainHold, fullClothRow); 10: + leaf_beads_* (BeadStep.h); 11: the bead first-snap rule; 12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap; 13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac); 14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806); 15: + the cape's palette form, the Inertia fade on the cape, cape counters by collider kind (2026-11-17); 16: stripsOnly + bodysuitStill; 17: chainFlutter; 18: forceSheet (cloak sheet mode)
+    public const uint AbiVersion = 25;   // 2: + leaf_chest_*; 3: + leaf_decide_mesh, per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*; 5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*, leaf_necklace_*, leaf_inertia_*; 8: + leaf_beads_mesh, leaf_free; 9: headwear tails (kind 2, chainHold, fullClothRow); 10: + leaf_beads_* (BeadStep.h); 11: the bead first-snap rule; 12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap; 13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac); 14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806); 15: + the cape's palette form, the Inertia fade on the cape, cape counters by collider kind (2026-11-17); 16: stripsOnly + bodysuitStill; 17: chainFlutter; 18: forceSheet (cloak sheet mode); 19: + leaf_bodyx_build (body extras: glutes, auto-tails); 20: leaf_cape_grid_name / set_grid / spread_state (leaf.json feel + spread on hand-rig grids, 2026-11-28); 21: leaf_cape_set_grid_flight / set_flight / flight_state (flight poses, 2026-11-29); 22: LEAF_FLY_GLIDE (WASD's glider); 23: leaf_flight_air (the air of flight for any cape / cloth, 2026-11-30); 24: leaf_sail_sway (a rigid sail's light sway, 2026-11-30); 25: leaf_rig_params pinMode / wrapGrids (auto-rig v2, leaf.json "pin" / "wrap", 2026-12-01)
     public const int CapeRoleOther = 0, CapeRoleBody = 1, CapeRoleCell = 2, CapeRoleLink = 3, CapeMaxGrids = 8, CapeMaxCaps = 24, CapeCountersSizeV14 = 112;
     public const int MaxExtraCaps = 8, BoneCapPack = 0, BoneCapWeapon = 1;
     /// <summary>BeadStep.h BodyBone order (LeafBeadsFrame.Bone / HaveMask bits).</summary>
@@ -588,6 +675,7 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_rig_get_info(nint rig, LeafRigInfo* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern byte* leaf_rig_log_line(nint rig, int i);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_rig_file(nint rig, int which, byte** data, nuint* len);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_bodyx_build(LeafBodyxIn* input, LeafBodyxOut* output, LeafBodyxVw* outVw);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern byte* leaf_rig_bone_name(nint rig, int i);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_rig_destroy(nint rig);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_driver_create(nint rig, float thighRadius);
@@ -812,6 +900,18 @@ public static unsafe class LeafCore
     // ---- ABI 15: the cape's palette form. body = nb skin matrices (12 floats, Ogre rows); out = nb + nc (the body's copied, then the
     // rig's non-body bones in handle order). Inside: body bones, shoulder line, body capsules, yoke, bone extras, ground. The host: coat
     // (hull fit), terrain, wind. Inertia fade on by default (0.2 s), also for ABI 14 capes.
+    // ABI 19: leaf.json feel + spread per hand-rig grid
+    public const uint FeelStiff = 1, FeelLoose = 2, FeelDrag = 4, FeelSwing = 8, FeelGravity = 16;
+    /// <summary>ABI 21: leafcore.h LEAF_FLY_* (the wearer's flight mode).</summary>
+    public const int FlyGround = 0, FlyHover = 1, FlyCruise = 2, FlyDive = 3, FlyGlide = 4;
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_cape_grid_name(nint c, int g);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_grid(nint c, int g, LeafCapeGridCfg* cfg);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_spread_state(nint c, int g, float* out3);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_grid_flight(nint c, int g, LeafCapeFlightCfg* cfg);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_flight(nint c, int mode, float mps);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_flight_state(nint c, float* out6);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_flight_air(LeafFlightAirTrack* t, LeafFlightAirIn* input, float* out3);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_sail_sway(LeafSailTrack* t, LeafSailIn* input, float* out3);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_cape_create_palette(byte* rigSkel, nuint rigLen, byte* bodySkel, nuint bodyLen);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_palette_size(nint c, int* nb, int* nc);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_palette_bone(nint c, int k);
@@ -821,6 +921,13 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_extra_caps(nint c, LeafBoneCap* caps, int n);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_step_palette(nint c, LeafCapeParams* p, float* body, int nb, LeafCapePaletteIn* i, float* o, int nOut, LeafCapeOut* info);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_reset(nint c);
+
+    // ---- ABI 26: Meitou-only XPBD cloth solver for hand-rigged capes (XpbdCloth.h)
+    public const int SolverLegacy = 0, SolverXpbd = 1;
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_xpbd_params_default(LeafXpbdParams* o);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_solver(nint c, int solver, LeafXpbdParams* xp);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_get_solver(nint c);
+    public static LeafXpbdParams DefaultXpbdParams() { var p = new LeafXpbdParams { Size = (uint)sizeof(LeafXpbdParams) }; leaf_xpbd_params_default(&p); return p; }
 
     // ---- ABI 10: the bead step (LEAF\src\BeadStep.h), one handle per wearer per bead item, one call per frame (the plugin's UpdateRig order)
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_beads_params_default(LeafBeadsParams* o);
@@ -1009,4 +1116,20 @@ public sealed class CapeHandle : SafeHandle
         try { LeafCore.leaf_cape_destroy(handle); } catch { /* never throw from the finalizer */ }
         return true;
     }
+}
+
+/// <summary>ABI 26: leaf_xpbd_params (native/leafcore.h).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct LeafXpbdParams
+{
+    public uint Size;
+    public float StretchComp, ShearComp, BendComp, HemLoose;
+    public float StrainDamp, GlobalDamp;
+    public float FabricDensity, AirDensity, DragCoeff, LiftCoeff;
+    public float GustAmp, GustHz, MaxAirSpeed;
+    public float LinInertia, AngInertia, Centrifugal;
+    public float ParticleRadius, MaxStretch, CapFriction;
+    public int VirtualParticles;
+    public int Substeps, Iterations, MaxSubsteps;
+    public float MaxStep, ResetDistance;
 }

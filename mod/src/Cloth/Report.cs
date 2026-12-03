@@ -37,12 +37,34 @@ public static class Report
             ChestChar.Faults, ChestChar.NonFinite, ChestChar.Capped, ChestConfig.Preset, ChestConfig.On ? "on" : "OFF (setting)"));
     }
 
+    static long s_gluteSteps;
+
+    /// <summary>The glute spring's 5 s line (2026-11-30: the user saw no movement and the log could not say why): characters running, steps,
+    /// how far the glutes move (model units, 0.10 = 1 cm), how many sit under a rigid layer (capped at RigidCap), paused / released / faults.</summary>
+    static void GluteLine()
+    {
+        var all = GluteChar.All().ToList();
+        if (all.Count == 0 && GluteChar.Releases == 0 && GluteChar.Faults == 0) return;
+        long steps = 0, offN = 0; float offMax = 0; double offSum = 0; int capped = 0;
+        foreach (var c in all)
+        {
+            var n = c.Counters();
+            steps += n.Steps; offN += n.OffN; offSum += n.OffSum; offMax = Math.Max(offMax, n.OffMax);
+            if (c.Capped) capped++;
+        }
+        long d = steps - s_gluteSteps; s_gluteSteps = steps;
+        Leaf.Log(Strings.Format("log.glute_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
+            (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), capped, GluteChar.Held, GluteChar.Releases, GluteChar.Faults, GluteChar.NonFinite,
+            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)"));
+    }
+
     public static void Tick()
     {
         double now = ClothClock.RealTime.Elapsed.TotalSeconds;
         if (now < s_next) return;
         s_next = now + Seconds;
         ChestLine();
+        GluteLine();
         var all = ClothTable.All().ToList();
         if (all.Count == 0 && RigPatches.ExtBuilds == 0) return;   // silent until a LEAF look exists
 

@@ -43,7 +43,7 @@ typedef unsigned int leaf_u32;
 
 enum
 {
-    LEAFCORE_ABI_VERSION = 18,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
+    LEAFCORE_ABI_VERSION = 26,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
                                      leaf_counters' per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*;
                                      5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*,
                                      leaf_necklace_*, leaf_inertia_* (the bead solvers); 8: + leaf_beads_mesh, leaf_free;
@@ -52,6 +52,7 @@ enum
                                      11: the first-snap rule (BeadStep.h NeedsFirstSnap, LEAF f46fe71);
                                      16: strips-only armour - kind 3 in leaf_settings_from_ini, leaf_rig_params.stripsOnly + bodysuitStill (LEAF 2026-11-21);
                                      17: the strip flutter - leaf_tuning.chainFlutter (LEAF 2026-11-22);
+                                     19: + leaf_bodyx_build (body extras: the glute region + blend, auto-tails; LEAF GluteRig.h be41856);
                                      12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap, extra-collider counters (LEAF 4a9f10d);
                                      13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac);
                                      14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806);
@@ -59,6 +60,18 @@ enum
                                      plugin's Inertia fade on the cape's grids (on by default: leaf_cape_set_inertia), cape counters
                                      by collider kind (ABI 14 counter size kept);
                                      2026-11-16/17).
+                                     20: + leaf_cape_grid_name, leaf_cape_set_grid, leaf_cape_spread_state: leaf.json feel per grid and the
+                                     spread on a hand-rig cape (CapeStep.h ApplyFeel / SpreadUpdate, CapeRig.h MakeSpread; 2026-11-28);
+                                     21: + leaf_cape_set_grid_flight, leaf_cape_set_flight, leaf_cape_flight_state: a spreading grid's
+                                     flight poses (hover with a beat, cruise, dive) driven by the wearer's flight mode (CapeRig.h
+                                     FlightSpread, CapeStep.h FlightUpdate; 2026-11-29);
+                                     22: + LEAF_FLY_GLIDE for leaf_cape_set_flight (WASD's glider: the cruise pose, no beat);
+                                     23: + leaf_flight_air: the air of flight as a wind push for any cape / cloth (CapeStep.h
+                                     FlightAirPush; 2026-11-30);
+                                     24: + leaf_sail_sway: a light sway for a rigid sail / canopy (CapeStep.h SailSwayStep; 2026-11-30);
+                                     25: leaf_rig_params + pinMode, wrapGrids (auto-rig v2: leaf.json "pin" / "wrap"; 2026-12-01);
+                                     26: Meitou-only XPBD cloth solver for hand-rigged capes: LEAF_SOLVER_LEGACY / LEAF_SOLVER_XPBD,
+                                     leaf_xpbd_params, leaf_xpbd_params_default, leaf_cape_set_solver, leaf_cape_get_solver (2026-12-01);
                                      Every ABI is a superset of the one before: a caller built for ABI k works with any leafcore whose
                                      leaf_abi_version() >= k. */
     LEAF_MAX_BODY_CAPS = 16,      /* = acb::MAX_BODY_CAPS (checked at compile time in leafcore.cpp) */
@@ -98,10 +111,14 @@ typedef struct leaf_rig_params
     leaf_i32 bodysuitStill;       /* LooseParams::bodysuitStill: a head-to-feet bodysuit is fitted, only its strips move (default 1) */
     /* ---- ABI 18 (size = LEAF_RIG_PARAMS_SIZE_V17: the fields above only; forceSheet is then 0) */
     leaf_i32 forceSheet;          /* LooseParams::forceSheet: leaf.json "cloak": true whole-garment draped cloak sheet (default 0) */
+    /* ---- ABI 25 (size = LEAF_RIG_PARAMS_SIZE_V24: the fields above only; pinMode and wrapGrids are then 0) */
+    leaf_i32 pinMode;             /* LooseParams::pinMode: 0 legacy, 1 auto, 2 top, 3 rigid (leaf.json "pin") */
+    leaf_i32 wrapGrids;           /* Params::wrapGrids: 1 = seamless 360-deg wrapped grid (leaf.json "wrap": true) */
 } leaf_rig_params;
 #define LEAF_RIG_PARAMS_SIZE_V8 ((leaf_u32)offsetof(leaf_rig_params, headTails))   /* sizeof(leaf_rig_params) in ABI 1..8 */
 #define LEAF_RIG_PARAMS_SIZE_V15 ((leaf_u32)offsetof(leaf_rig_params, stripsOnly))  /* sizeof(leaf_rig_params) in ABI 9..15 */
 #define LEAF_RIG_PARAMS_SIZE_V17 ((leaf_u32)offsetof(leaf_rig_params, forceSheet))  /* sizeof(leaf_rig_params) in ABI 16..17 */
+#define LEAF_RIG_PARAMS_SIZE_V24 ((leaf_u32)offsetof(leaf_rig_params, pinMode))     /* sizeof(leaf_rig_params) in ABI 18..24 */
 
 /* ---- the driver's feel (acb::Tuning), model units */
 typedef struct leaf_tuning
@@ -920,6 +937,149 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step_palette(leaf_cape* c, const leaf_cape
                                                    float* out, leaf_i32 nOut, leaf_cape_out* info);
 /* everything back to rest at the next step (a teleport, a load) */
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_reset(leaf_cape* c);
+
+/* ---- body extras (ABI 19; LEAF\src\GluteRig.h, LEAF be41856): where LEAF adds bones to a COPY of a body mesh and the copy's weights.
+ * The glute region + blend and auto-tails (a rigid race tail found by its shape).
+ * Extra bones are numbered from in->firstExtra: the two glute bones first (L, R) when glute is on, then the tail's bones (root .. tip). */
+typedef struct leaf_bodyx_vw { leaf_i32 n; leaf_i32 bone[4]; float w[4]; } leaf_bodyx_vw;
+typedef struct leaf_bodyx_in
+{
+    leaf_u32 size;                /* sizeof(leaf_bodyx_in) */
+    leaf_i32 verts;               /* vertex count (all submeshes, in order) */
+    const float* pos;             /* 3 per vertex, bind pose, model space */
+    const leaf_bodyx_vw* vw;      /* per vertex, up to 4 weights */
+    leaf_i32 triIndices;          /* index count (3 per triangle; may be 0) */
+    const leaf_u32* tris;         /* into the vertices above */
+    leaf_i32 bones;               /* body bone count */
+    const char* const* names;     /* per bone */
+    const float* bindPos;         /* 3 per bone, model space */
+    const char* mesh;             /* the body mesh's file name (rigid shells: no tail) */
+    leaf_i32 glute, tail;         /* 1 = wanted */
+    leaf_i32 firstExtra;          /* the handle of the first extra bone */
+} leaf_bodyx_in;
+#define LEAF_BODYX_TAIL_MAX 6
+typedef struct leaf_bodyx_out
+{
+    leaf_u32 size;                /* sizeof(leaf_bodyx_out) */
+    leaf_i32 glute;               /* 1: glute bones at firstExtra (L) and firstExtra + 1 (R) */
+    leaf_i32 gluteL, gluteR;      /* scored vertices per side */
+    float gluteBind[6];           /* L xyz, R xyz (model space) */
+    leaf_i32 tail;                /* 1: tail bones at tailFirst .. tailFirst + tailBones - 1 (root first, the last is the tip) */
+    leaf_i32 tailFirst, tailBones, tailAnchor, tailVerts, tailStub;
+    float tailBind[3 * LEAF_BODYX_TAIL_MAX];
+    float tailWidth, tailLength;
+    leaf_i32 changed;             /* vertices whose weights changed */
+    char gluteWhy[96], tailWhy[96];
+} leaf_bodyx_out;
+/* outVw: verts entries, the copy's weights (unchanged vertices copied). LEAF_OK (glute / tail may each be 0 with a why), or LEAF_E_ARG. */
+LEAF_API leaf_i32 LEAF_CALL leaf_bodyx_build(const leaf_bodyx_in* in, leaf_bodyx_out* out, leaf_bodyx_vw* outVw);
+
+/* ---- ABI 20 (2026-11-28, PZA's Valkyrie Harness): leaf.json on a hand-rig cape's grids.
+ * The feel (stiffness / looseness / max_swing / gravity / wind_drag, LEAF_FEEL_* in has) goes on top of the step's params for
+ * that grid only (CapeStep.h ApplyFeel). The spread turns a BODY grid's targets about its pin line toward dir (model space) by an
+ * amount the wearer's ground speed drives: 0 below fromMps, 1 from fullMps, eased over easeS (one speed measure per cape: the
+ * last grid set with spread gives fromMps / fullMps / easeS); while open the grid's hold moves toward holdSpread.
+ * leaf_cape_set_grid(c, g, NULL) clears grid g; g = -1 sets / clears every grid. A spread that MakeSpread refuses (a LOCAL grid,
+ * a zero dir) returns LEAF_E_FAILED with the reason (leaf_last_error) and leaves the grid's feel set. */
+enum { LEAF_FEEL_STIFF = 1, LEAF_FEEL_LOOSE = 2, LEAF_FEEL_DRAG = 4, LEAF_FEEL_SWING = 8, LEAF_FEEL_GRAVITY = 16 };
+typedef struct leaf_cape_grid_cfg
+{
+    leaf_u32 size;
+    leaf_u32 has;                       /* LEAF_FEEL_* */
+    float stiffness, looseness, windDrag, maxSwing, gravity;
+    leaf_i32 spread;                    /* 1: this grid spreads toward dir */
+    float dir[3];
+    float holdSpread;                   /* the hold while fully open (0..1, default 0.5) */
+    float fromMps, fullMps, easeS;      /* the cape's spread speeds (m/s) and ease (s) */
+} leaf_cape_grid_cfg;
+LEAF_API const char* LEAF_CALL leaf_cape_grid_name(const leaf_cape* c, leaf_i32 g);   /* NULL out of range */
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_grid(leaf_cape* c, leaf_i32 g, const leaf_cape_grid_cfg* cfg);
+/* out3: the spread amount (0..1), the measured ground speed (m/s), grid g's full turn in degrees (0 when g does not spread) */
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_spread_state(const leaf_cape* c, leaf_i32 g, float* out3);
+
+/* ---- ABI 21 (2026-11-29, PZA's Valkyrie Harness + WASD and Controller Support's flight): flight poses on a spreading grid.
+ * leaf_cape_set_grid_flight(c, g, cfg): grid g (-1: every grid) gets its cruise / dive directions (model space; has* = 0: the pose
+ * falls back, dive -> cruise -> the open pose) and the cape's flight spec (the last call wins); cfg NULL clears. The grid must
+ * spread first (leaf_cape_set_grid with spread = 1; set_grid clears a grid's flight): else LEAF_E_FAILED with the reason.
+ * leaf_cape_set_flight(c, mode, mps): the wearer's flight mode for the following steps (LEAF_FLY_*; anything else = ground) and
+ * flight speed (m/s, fades the cruise beat). Not flying (LEAF_FLY_GROUND and the ease finished) the cape steps exactly as ABI 20.
+ * leaf_cape_flight_state(c, out6): the weights ground / hover / cruise / dive, the beat (deg) and its rate (Hz). */
+enum { LEAF_FLY_GROUND = 0, LEAF_FLY_HOVER = 1, LEAF_FLY_CRUISE = 2, LEAF_FLY_DIVE = 3, LEAF_FLY_GLIDE = 4 };   /* GLIDE: ABI 22 (the cruise pose, no beat) */
+typedef struct leaf_cape_flight_cfg
+{
+    leaf_u32 size;
+    leaf_i32 hasCruise, hasDive;
+    float cruise[3], dive[3];           /* the long axis' direction in each pose (model space) */
+    float easeS;                        /* pose changes, both ways (s, default 0.3) */
+    float hoverHz, hoverDeg;            /* the hover beat (default 4 Hz x 25 deg; capped 6 Hz, 45 deg) */
+    float cruiseHz, cruiseDeg;          /* the cruise beat (default 2 Hz x 8 deg) */
+    float fadeFromMps, fadeToMps;       /* the cruise beat fades out between these flight speeds (default 10 .. 20 m/s) */
+} leaf_cape_flight_cfg;
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_grid_flight(leaf_cape* c, leaf_i32 g, const leaf_cape_flight_cfg* cfg);
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_flight(leaf_cape* c, leaf_i32 mode, float mps);
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_flight_state(const leaf_cape* c, float* out6);
+
+/* ---- ABI 23 (2026-11-30): the air of flight for ANY cape or cloth (the user: in flight a LEAF cape "droops down due to gravity").
+ * While the wearer flies or glides, leaf_flight_air returns a WORLD wind push (scene units / s^2) against the wearer's motion for the
+ * host to add to the step's wind input (leaf_cape_palette_in.wind / leaf_step_in.wind): 0.2 x speed^2 m/s^2 (k), capped at 4 g
+ * (capG), 3D (a dive lifts the cloth), eased in and out over 0.4 s (easeS). The velocity is measured from p (the wearer's scene
+ * position) per call; mps = the host's flight speed (< 0: the measured one); upm = scene units per metre (10 x the node scale);
+ * fwd = the wearer's forward in the scene (the air comes from there when p does not move with the flight); dt = game seconds since
+ * the last call (0 = paused: the last push again). k / capG / easeS <= 0 = the defaults. The caller owns one track per wearer
+ * (zeroed, size set). Not flying and eased out: (0, 0, 0). */
+typedef struct leaf_flight_air_track
+{
+    leaf_u32 size;
+    leaf_i32 have;
+    float last[3], vel[3], push[3];     /* the last position, the smoothed velocity (m/s), the last push */
+    float weight;                       /* 0..1: how far into flight */
+    leaf_i32 teleports, steps;
+} leaf_flight_air_track;
+typedef struct leaf_flight_air_in
+{
+    leaf_u32 size;
+    float p[3], fwd[3];
+    leaf_i32 flying;
+    float mps, upm, dt;
+    float k, capG, easeS;
+} leaf_flight_air_in;
+LEAF_API leaf_i32 LEAF_CALL leaf_flight_air(leaf_flight_air_track* t, const leaf_flight_air_in* in, float* out3);
+
+/* ---- ABI 24 (2026-11-30): a light sway for a rigid sail (WASD's glider canopy, a Meitou bone mesh): out3 = pitch, roll and a
+ * trailing-edge flutter in degrees (at most 4 / 3 / 12), from the air speed and the world's wind (m/s); dt = game seconds since the
+ * last call (0 = the last angles again). Still air: still. The caller owns one track per sail (zeroed, size set). */
+typedef struct leaf_sail_track
+{
+    leaf_u32 size;
+    float phase[7];
+    float pitch, roll, edgeAmp, edge;
+    leaf_i32 steps;
+} leaf_sail_track;
+typedef struct leaf_sail_in { leaf_u32 size; float air, wind, dt; } leaf_sail_in;
+LEAF_API leaf_i32 LEAF_CALL leaf_sail_sway(leaf_sail_track* t, const leaf_sail_in* in, float* out3);
+
+/* ---- ABI 26 (2026-12-01): Meitou-only XPBD + aerodynamic cloth solver for hand-rigged capes (XpbdCloth.h).
+ * Default is LEAF_SOLVER_LEGACY (0: GridCloth, bit-exact plugin / .lrec parity). Calling leaf_cape_set_solver(c, LEAF_SOLVER_XPBD, xp)
+ * switches the cape's grids to XpbdCloth (xp NULL = defaults); switching resets the grids cleanly so Inertia fades the transition.
+ * Chains / strands on the cape keep Streamer.h. */
+enum { LEAF_SOLVER_LEGACY = 0, LEAF_SOLVER_XPBD = 1 };
+typedef struct leaf_xpbd_params
+{
+    leaf_u32 size;
+    float stretchComp, shearComp, bendComp, hemLoose;
+    float strainDamp, globalDamp;
+    float fabricDensity, airDensity, dragCoeff, liftCoeff;
+    float gustAmp, gustHz, maxAirSpeed;
+    float linInertia, angInertia, centrifugal;
+    float particleRadius, maxStretch, capFriction;
+    leaf_i32 virtualParticles;
+    leaf_i32 substeps, iterations, maxSubsteps;
+    float maxStep, resetDistance;
+} leaf_xpbd_params;
+LEAF_API void     LEAF_CALL leaf_xpbd_params_default(leaf_xpbd_params* out);
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_solver(leaf_cape* c, leaf_i32 solver, const leaf_xpbd_params* xp);
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_solver(const leaf_cape* c);
+
 
 #ifdef __cplusplus
 }

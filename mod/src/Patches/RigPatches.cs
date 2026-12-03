@@ -21,7 +21,9 @@ sealed class BuildContext
     public string? WornName;   // the garments' worn mesh names, for the log
     public string? BodySkelPath;   // the body skeleton's file (the pack capsules read Spine2's bind z from it)
     public Dictionary<string, Segment> ByWorn = new(StringComparer.OrdinalIgnoreCase);   // worn mesh file name -> its segment (R2)
-    public Dictionary<string, BeadSegment> BeadByWorn = new(StringComparer.OrdinalIgnoreCase);   // bead worn mesh (or okr_hidden.mesh) -> its segment (R2)
+    public Dictionary<string, BeadSegment> BeadByWorn = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> GluteByWorn = new(StringComparer.OrdinalIgnoreCase);   // worn mesh file -> its glute copy (clothes follow the glutes)
+    public bool GluteRigidCap;   // bead worn mesh (or okr_hidden.mesh) -> its segment (R2)
     public int Swaps, Reduced, SwayOff, SwayKept;   // SwayOff / SwayKept: Meitou 0.22's gear sway bake taken off a LEAF mesh / a swayed pack kept at the full count
 }
 
@@ -138,6 +140,8 @@ public static class RigPatches
             Interlocked.Increment(ref s_extBuilds);
             var rigs = (CharacterRigs)GameAccess.ContentRigs.GetValue(__instance)!;
 
+            GluteTransfer.SetCap(__result, ctx.GluteRigidCap);   // the rigid-layer cap belongs to this look (its asset), not to the shared rig
+
             // R3: the posture layers were compiled on the 30-bone setup rig; re-resolve them by name on the extended rig.
             var fixedList = GameAccess.AssetFixed(__result);
             int total = fixedList.Count, done = 0;
@@ -213,12 +217,27 @@ public static class RigPatches
                 if (picked.Any(p => string.Equals(Path.GetFileName(p.WornPath), Path.GetFileName(wornPath), StringComparison.OrdinalIgnoreCase))) continue;   // one rig per mesh
                 picked.Add((part, wornPath, choice));
             }
-            if (picked.Count == 0 && BeadProvider is null) return;
+            // body extras (glutes, auto-tail; default Off): a body copy with LEAF's own bones, first after the body's. A body's own Sway_ chains
+            // or a leaf.json "chains" rule win over auto-tail.
+            BodyExtrasSpec? extras = null;
+            if (GluteConfig.On || GluteConfig.AutoTails)
+            {
+                string bodyFile = rigs.FindMesh(bodyPath) ?? bodyPath;
+                bool tail = GluteConfig.AutoTails;
+                var bodyRigNow = __result;
+                if (tail && Enumerable.Range(0, bodyRigNow.BoneCount).Any(h => ChainFind.IsChainName(bodyRigNow.ByHandle[h]?.Name)))
+                { tail = false; Leaf.LogRule("auto-tail aside " + Path.GetFileName(bodyPath), $"LEAF auto-tail: '{Path.GetFileName(bodyPath)}' has its own Sway_ chains: they win"); }
+                if (tail && LeafJsonRules.FindChains(Path.GetFileName(bodyPath), out string? cf) is not null)
+                { tail = false; Leaf.LogRule("auto-tail aside " + Path.GetFileName(bodyPath), $"LEAF auto-tail: a leaf.json \"chains\" rule ({cf}) names '{Path.GetFileName(bodyPath)}': it wins"); }
+                if (File.Exists(bodyFile)) extras = BodyExtras.For(bodyFile, __result, GluteConfig.On, tail);
+                if (extras is not null && __result.BoneCount + extras.Count > Leaf.MaxBones) extras = null;
+            }
+            if (picked.Count == 0 && BeadProvider is null && extras is null) return;
             picked = [.. picked.OrderBy(p => p.Choice.Kind switch { ClothKind.Cape => 0, ClothKind.Cloth => 0, ClothKind.Head => 1, ClothKind.Strips => 1, _ => 2 })];   // stable: garments (hand rigs too), head tails, packs
             if (picked.Count > Garments.MaxPerLook) { Leaf.LogRule("garment cap", Strings.Format("log.garment_cap", picked.Count, Garments.MaxPerLook)); picked.RemoveRange(Garments.MaxPerLook, picked.Count - Garments.MaxPerLook); }
             var cloths = new List<ClothRig>(); var names = new List<string>(); var budget = new List<string>();
             var beadSpecs = new List<BeadSpec>();
-            int used = __result.BoneCount;
+            int used = __result.BoneCount + (extras?.Count ?? 0);
             bool beadsAsked = false;
             var bodyRig = __result;   // a ref parameter cannot be used in the local function (and the hand rig's body)
             void AskBeads()
@@ -265,7 +284,7 @@ public static class RigPatches
                     Leaf.LogRule("head tails waiting", Strings.Format("log.rig_skip", Path.GetFileName(wornPath), "head tails: this leafcore has no rig kind head yet"));
                     continue;
                 }
-                if (RigStore.Cloth(wornPath, skelName, skelPath, RigStore.KindOf(choice.Kind), choice.Class, choice.Material, rigs.Find, choice.ForceSheet) is not { } cloth) continue;
+                if (RigStore.Cloth(wornPath, skelName, skelPath, RigStore.KindOf(choice.Kind), choice.Class, choice.Material, rigs.Find, choice.ForceSheet, choice.PinMode, choice.WrapGrids) is not { } cloth) continue;
                 if (used + cloth.Nc > Leaf.MaxBones)
                 {   // the extended rig holds at most 255 skin matrices: a garment that does not fit keeps Kenshi's still mesh (logged)
                     budget.Add($"{cloth.WornName} {cloth.Nc} OVER");
@@ -278,8 +297,8 @@ public static class RigPatches
             AskBeads();
             Leaf.LogRule("bone budget " + string.Join("+", picked.Select(p => Path.GetFileName(p.WornPath)).Concat(beadSpecs.Select(b => b.WornName))),
                 Strings.Format("log.budget", __result.BoneCount, string.Join(" + ", budget), used, Leaf.MaxBones));
-            if (cloths.Count == 0 && beadSpecs.Count == 0) return;
-            var ext = RigStore.Extended(__result, cloths, beadSpecs);
+            if (cloths.Count == 0 && beadSpecs.Count == 0 && extras is null) return;
+            var ext = RigStore.Extended(__result, cloths, beadSpecs, extras);
             if (ext is null) return;
             ctx.BodyRig = __result;
             ctx.Ext = ext;
@@ -288,6 +307,19 @@ public static class RigPatches
             CapeChar.NoteBodySkel(ext, skelPath);   // the hand-rig cape's palette form needs the body skeleton file
             foreach (var sg in ext.Segments) ctx.ByWorn[sg.Cloth.WornName] = sg;
             foreach (var bsg in ext.Beads) ctx.BeadByWorn[bsg.Spec.WornName] = bsg;
+            // clothes follow the glutes: every worn part on the body's skeleton that LEAF does not rig as cloth gets a glute copy where it
+            // covers the glutes (class-scaled); a plate / heavy one over them sets the look's rigid-layer cap
+            if (extras is { Glute: >= 0 })
+                foreach (var part in c.Parts)
+                {
+                    if (part.Mode != AttachMode.SharedSkeleton || rigs.FindMesh(part.Mesh) is not { } wp) continue;
+                    string file = Path.GetFileName(wp);
+                    if (ctx.ByWorn.ContainsKey(file) || ctx.BeadByWorn.ContainsKey(file) || string.Equals(file, extras.BodyMesh, StringComparison.OrdinalIgnoreCase)) continue;
+                    int cls = part.Record is null ? 0 : Math.Clamp(part.Record.GetInt("class", 0), 0, 3), mat = part.Record is null ? 0 : Math.Clamp(part.Record.GetInt("material type", 0), 0, 3);
+                    float factor = GluteTransfer.Factor(cls, mat);
+                    if (GluteTransfer.CopyFor(wp, extras, ext, factor, out bool rigid) is { } gpath) ctx.GluteByWorn[file] = gpath;
+                    if (rigid) { ctx.GluteRigidCap = true; Leaf.LogRule("glute rigid " + file, $"LEAF glute: rigid layer '{file}' over the glutes (class {cls}, material {mat}): the spring capped at {GluteTransfer.RigidCap} for this look"); }
+                }
             __result = ext.Rig;
             Leaf.LogRule("R1", Strings.Format("log.r1", ctx.WornName, skelName, ext.Nb, ext.Nc, ext.Rig.BoneCount));
         }
@@ -309,6 +341,21 @@ public static class RigPatches
             string path = (string)__args[0]!;
             bool worn = (bool)__args[8]!;
             bool sway = s_meshHasSway && __args[9] is not null;
+            if (worn && ctx.GluteByWorn is { Count: > 0 } gbw && gbw.TryGetValue(Path.GetFileName(path), out var gpath))
+            {   // a garment over the glutes: its glute copy, at the full count (its weights reach the glute bones)
+                __args[0] = gpath;
+                Leaf.LogRule("R2 glute garment " + Path.GetFileName(path), $"LEAF R2 glute garment: '{Path.GetFileName(path)}' -> {Path.GetFileName(gpath)}");
+                return;
+            }
+            if (ext.Extras is { } bx && string.Equals(Path.GetFileName(path), bx.BodyMesh, StringComparison.OrdinalIgnoreCase))
+            {   // the body copy with LEAF's extra bones, at the full count
+                __args[0] = bx.RigMeshPath;
+                ctx.Swaps++;
+                Interlocked.Increment(ref BodyExtras.Swaps);
+                Leaf.LogRule("R2 body swap " + bx.BodyMesh, $"LEAF R2 body swap: '{bx.BodyMesh}' -> {Path.GetFileName(bx.RigMeshPath)} ({bx.Summary})");
+                if (sway) { __args[9] = null; ctx.SwayOff++; }
+                return;
+            }
             if (worn && ctx.ByWorn.TryGetValue(Path.GetFileName(path), out var sg))
             {
                 __args[0] = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), at the full count (F-a)
@@ -407,12 +454,17 @@ public static class RigPatches
                 }
             }
             else ClothTable.Drop(state);
+            if (RigStore.ByRig.TryGetValue(rig, out var extX) && extX.Extras is not null && LeafLive.Current.Enabled)
+                BodyExtrasDrive.Step(state, asset, extX, GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, GameAccess.StatePosedRagdoll(state) is not null);
 
             // the chest spring: any rig with the female chest bones (body handles; independent of the cloth)
             if (ChestConfig.On && ChestRig.Of(rig) is { } chestRig)
                 ChestChar.For(state, asset, chestRig)?.Step(GameAccess.StateBones(state), GameAccess.StatePrevious(state), world,
                     GameAccess.StatePosedRagdoll(state) is not null);
             else ChestChar.Drop(state);
+
+            // body chains (2026-11-27): a body mesh's own Sway_ chains that a leaf.json "chains" rule names, every drawn frame
+            if (LeafLive.Current.Enabled) BodyChains.Step(state, asset, rig, GameAccess.StateBones(state), world);
         }
         catch (Exception e) { Leaf.Exception("Repose postfix", e); }
     }

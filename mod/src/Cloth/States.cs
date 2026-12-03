@@ -227,6 +227,8 @@ public sealed class StateSlot
     public uint EvalFrame = uint.MaxValue; public AttachIn EvalIn; public AttachOut EvalOut; public bool EvalFresh, EvalStale, EvalOk;
     // the bead gate (WP-F): its own last answer, frame and log counts
     public bool WantsBeads; public uint BeadFrame = uint.MaxValue;
+    /// <summary>Stop-motion cloth: the last beat the cloth gate and the bead gate each stepped on (Lod.HoldFrame).</summary>
+    public long ClothBeat = long.MinValue, BeadBeat = long.MinValue;
     public ClothGate BeadLast = new(ClothAction.Simulate, Rule.None, 1f);
     public readonly byte[] BeadLogs = new byte[Rule.All];   // the game seconds of the last gate (paused = they did not move)
     public int Tier = (int)LodTier.Full, TierLogs;
@@ -388,8 +390,9 @@ public static class States
         int k = 0;
         foreach (var f in s_facts.Values)
         {
-            s_ids[k] = f.Id; s_d2[k] = Vector3.DistanceSquared(f.Position, s_eye);
-            s_elig[k] = Lod.PlayersOnly ? f.IsPlayer : s_byId.TryGetValue(f.Id, out var sl) && sl.HasLeaf;
+            s_ids[k] = f.Id;
+            var (elig, d2) = Lod.Weigh(f.IsPlayer, s_byId.TryGetValue(f.Id, out var sl) && sl.HasLeaf, Vector3.DistanceSquared(f.Position, s_eye), Lod.PlayersOnly);
+            s_elig[k] = elig; s_d2[k] = d2;
             k++;
         }
         Lod.Candidates.Scan(s_ids.AsSpan(0, k), s_d2.AsSpan(0, k), s_elig.AsSpan(0, k), now,
@@ -471,6 +474,8 @@ public static class States
 
     /// <summary>WP-C's wind fade (the plugin's st.worldWind): the frame's rules answer for this CharState; false indoors. True when the state
     /// has not been evaluated (no LEAF wearer, no world), so wind stays as before.</summary>
+    /// <summary>The character's id number ((slot &lt;&lt; 32) | generation) once a frame prepared its slot; long.MinValue before (2026-11-29, WasdLink).</summary>
+    public static long IdNumOf(object charState) => s_slots.TryGetValue(charState, out var s) ? s.IdNum : long.MinValue;
     public static bool WorldWind(object charState) => s_slots.TryGetValue(charState, out var s) && s.EvalOk ? s.EvalOut.WorldWind : true;
 
     /// <summary>Offline check only: an indoors answer in place of the renderer's.</summary>
@@ -585,7 +590,7 @@ public static class States
             case AttachAction.Reset when fresh && o.Rule == Rule.Resume: return new ClothGate(ClothAction.Simulate, Rule.None, dtScale);
             case AttachAction.Reset: return new ClothGate(ClothAction.Reset, o.Rule, dtScale);
         }
-        if (LodRules.Simulated(slot.Tier) && !Lod.ShouldStep(slot.Tier, Lod.Frame, slot.LodId))
+        if (LodRules.Simulated(slot.Tier) && Lod.HoldFrame(slot.Tier, slot.LodId, ref slot.ClothBeat))
         {
             Interlocked.Increment(ref Lod.RateSkips);
             return new ClothGate(ClothAction.Freeze, Rule.RateSkip, dtScale);
@@ -611,7 +616,7 @@ public static class States
             case AttachAction.Reset when slot.EvalFresh && o.Rule == Rule.Resume: return new ClothGate(ClothAction.Simulate, Rule.None, dtScale);
             case AttachAction.Reset: return new ClothGate(ClothAction.Reset, o.Rule, dtScale);
         }
-        if (LodRules.Simulated(slot.Tier) && !Lod.ShouldStep(slot.Tier, Lod.Frame, slot.LodId))
+        if (LodRules.Simulated(slot.Tier) && Lod.HoldFrame(slot.Tier, slot.LodId, ref slot.BeadBeat))
             return new ClothGate(ClothAction.Freeze, Rule.RateSkip, dtScale);
         return new ClothGate(ClothAction.Simulate, o.Rule, dtScale);   // copy rules (down, bed...) show as the rule, the beads simulate (lying)
     }

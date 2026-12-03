@@ -46,7 +46,10 @@ Copy-Item (Join-Path $bin.FullName "LEAFMeitou.dll") $stage -Force
 Copy-Item (Join-Path $here "meitou.json") $stage -Force
 Copy-Item $leafcore $stage -Force
 # the whitelist (2026-11-21): LEAF's built-in leaf.json, ONE copy in LEAF\dist, ranked below every mod's own (ClothDecide.cs LeafJsonRules)
-$builtIn = Join-Path $here "..\..\LEAF\dist\leaf.json"
+# 2026-12-01: from LEAF_DIR when set (the LEAF checkout native\build.bat compiles leafcore from), so a release built from another
+# checkout ships its own leaf.json, not whatever the main LEAF checkout holds
+$leafRoot = if ($env:LEAF_DIR) { $env:LEAF_DIR } else { Join-Path $here "..\..\LEAF" }
+$builtIn = Join-Path $leafRoot "dist\leaf.json"
 if (Test-Path $builtIn) { Copy-Item $builtIn $stage -Force } else { Write-Warning "LEAF\dist\leaf.json not found: no built-in auto-cloth list" }
 # WP-I: the LEAF window's languages (the plugin's lang files, unchanged, + lang\meitou.<code>.txt)
 $langStage = Join-Path $stage "lang"

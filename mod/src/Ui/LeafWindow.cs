@@ -378,7 +378,7 @@ public static class LeafWindow
         var t = LeafUiText.S;
         return
         [
-            t.T("help.intro") + "\n\n" + t.T("meitou.help.main"),
+            t.T("help.intro") + "\n\n" + t.T("meitou.help.main") + "\n\n" + t.T("meitou.help.clothon"),
             t.T("help.cape") + "\n\n" + t.T("meitou.cape.wait") + "\n\n" + t.T("help.items"),
             t.T("help.coats") + "\n\n" + t.T("meitou.help.colliders"),
             t.T("help.packs"),

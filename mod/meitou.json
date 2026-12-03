@@ -1,7 +1,7 @@
 {
   // LEAF for Meitou (author PZA, GPLv3 or later). Schema: MeitouClient docs/modding.md "Discovery", docs/modding-dependencies.md "Manifest".
   "id": "pza.leaf",
-  "version": "0.5.5",
+  "version": "0.6.2",
   "apiVersion": 2,
   "assemblies": ["LEAFMeitou.dll"],
   "entry": "PZA.LEAF.Meitou.LeafMod",

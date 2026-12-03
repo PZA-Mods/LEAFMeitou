@@ -10,6 +10,8 @@ rem Output: leafcore.dll + .lib + leafcore_stamp.h (which LEAF\src it was built 
 setlocal
 cd /d "%~dp0"
 set LEAF=%~dp0..\..\LEAF
+rem LEAF_DIR: another LEAF checkout, e.g. set LEAF_DIR=..\..\LEAF-other
+if defined LEAF_DIR set LEAF=%LEAF_DIR%
 if /i "%1"=="v100" goto :v100
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || (echo vcvars64 not found & exit /b 1)
 set FLAGS=/O2 /EHsc /W3 /MT

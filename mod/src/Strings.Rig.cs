@@ -17,6 +17,7 @@ public static partial class Strings
         t.Add("log.budget", "LEAF bone budget: body {0} + {1} = {2} / {3}");
         t.Add("log.budget_over", "LEAF bone budget: {0} needs {1} cloth bones, {2} of {3} are used: it stays still (Kenshi's mesh)");
         t.Add("log.leafjson", "LEAF leaf.json {0}: {1} rule(s), {2} with a rig_mesh");
+        t.Add("log.leafjson_chains_bad", "LEAF leaf.json {0}: a \"chains\" rule dropped: {1}");
         t.Add("log.leafjson_bad", "LEAF leaf.json {0}: unreadable ({1}) - no rules from it");
         t.Add("log.rig_override", "LEAF rig params for {0}: {1}");
         t.Add("log.rig_coverage", "LEAF rig coverage {0}: {1}% of vertices carry cloth weight, {2}% mostly cloth, mean cloth share {3}{4}");
@@ -58,6 +59,12 @@ public static partial class Strings
         t.Add("log.pose_written", "LEAF {0}: body pose recording, {1} samples -> {2}");
         t.Add("log.cape_five", "LEAF capes 5s: {0} live; steps {1} (+{2}), wind-fed +{3}, on the title +{4}; refused {5}, off {6}; world wind {7}");
         t.Add("log.cape_up", "LEAF {0} {1}: hand-rig cape up: {2} cape bones, {3} grid(s), {4} chain(s), {5} cells / links, {6} mode");
+        t.Add("log.cape_grid", "LEAF {0} {1}: grid '{2}' from {3}: feel {4}; spread {5}");
+        t.Add("log.spread_bad", "LEAF leaf.json {0}: \"spread\" ignored ({1})");
+        t.Add("log.flight_bad", "LEAF leaf.json {0}: \"flight\" ignored ({1})");
+        t.Add("log.cape_flight", "LEAF {0} {1}: grid '{2}' flight {3}");
+        t.Add("log.cloth_on", "LEAF cloth on: {0}");
+        t.Add("log.wasd_link", "LEAF flight link to PZA's WASD & Controller Support: {0} ({1})");
         t.Add("log.cape_settings", "LEAF hand-rig cape settings: {0}: drag {1}, gravity {2}, CapeWind {3}, Inertia {4} ({5} s), LegCollision {6}, thigh radius {7}");
         t.Add("log.cape_rows", "LEAF {0} {1}: hand-rig cape: {2} cloth row(s) mapped by name to a different segment index");
         t.Add("log.cape_inflate", "LEAF {0} {1}: hand-rig cape yoke inflate {2} (logged, not applied)");

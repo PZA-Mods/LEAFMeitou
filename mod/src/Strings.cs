@@ -43,6 +43,22 @@ public static partial class Strings
         public const string StormHint = "Extra wind in sand and dust storms, where the game's own wind is only a breeze.";
         public const string AutoClothLabel = "Auto-cloth";
         public const string AutoClothHint = "Loose coats, capes and cloaks move as cloth, on anyone. Off: they stay still. Applies to garments put on after the change.";
+        public const string ClothMotionLabel = "Cloth motion";
+        public const string ClothMotionHint = "Smooth: cloth moves every frame. Stop-motion: cloth moves in steps, like a stop-motion film. Stepped with distance: cloth further from the camera moves in coarser steps. The stepped looks suit pixel-art styles.";
+        public const string StopMotionFpsLabel = "Stop-motion steps per second";
+        public const string StopMotionFpsHint = "How many times a second the cloth moves when Cloth motion is Stop-motion (4 to 30).";
+        public const string CapeSolverLabel = "Cape solver";
+        public const string CapeSolverHint = "XPBD (default): Meitou-only aerodynamic cloth solver for hand-rigged capes. Legacy: classic cloth solver (plugin parity).";
+        public const string ClothOnLabel = "Cloth on";
+        public const string ClothOnHint = "Your characters: cloth moves on your own squad only (the lightest). Everyone nearby: NPCs too, up to the configured character cap nearest the camera at a time, your squad first.";
+        public const string MaxSimulatedLabel = "Max simulated characters";
+        public const string MaxSimulatedHint = "How many characters nearest the camera get LEAF cloth simulated at once (1 to 64, default 6). Ignored when Uncap simulated cloth is on.";
+        public const string UncapSimulatedLabel = "Uncap simulated cloth";
+        public const string UncapSimulatedHint = "Remove the limit on how many characters are simulated at once (off by default). Can be heavy in large towns or battles.";
+        public const string GluteLabel = "Glute spring";
+        public const string GluteHint = "The buttocks get a gentle spring, the way the chest does. Off by default. Applies after re-equipping or loading. Snug clothes over the hips follow it; plate stays rigid.";
+        public const string AutoTailsLabel = "Auto-tails";
+        public const string AutoTailsHint = "Race bodies with a rigid tail get bones for it, so the tail swings. Off by default. Applies after re-equipping or loading.";
         public const string PackSwayLabel = "Pack sway";
         public const string PackSwayHint = "Backpacks swing and bounce as one solid piece, hanging from their straps.";
         public const string LangLabel = "Window language";
@@ -80,11 +96,18 @@ public static partial class Strings
         ["setting.backpacktassels.hint"] = En.BackpackTasselsHint,
         ["setting.headtails.label"] = En.HeadTailsLabel,
         ["setting.headtails.hint"] = En.HeadTailsHint,
+        ["setting.max_simulated.label"] = En.MaxSimulatedLabel,
+        ["setting.max_simulated.hint"] = En.MaxSimulatedHint,
+        ["setting.uncap_simulated.label"] = En.UncapSimulatedLabel,
+        ["setting.uncap_simulated.hint"] = En.UncapSimulatedHint,
+        ["log.sim_cap"] = "LEAF simulation cap: {0}",
         ["log.chest_rig"] = "LEAF chest: rig with {0} bones: L Boob {1}, R Boob {2} under Bip01 Spine2 {3}; up axis {4}, in axis {5} (Spine2 space)",
         ["log.chest_running"] = "LEAF chest spring running on a character (preset {0})",
         ["log.chest_cap"] = "LEAF chest spring cap {0} reached: further characters keep a still chest",
         ["log.chest_refused"] = "LEAF chest spring refused by leafcore: {0}",
         ["log.chest_release"] = "LEAF chest spring released: ragdolled (the bones follow Meitou's own pose until the body stands)",
+        ["log.leafjson_pin_bad"] = "LEAF leaf.json {0}: \"pin\" / \"wrap\": {1}",
+        ["log.glute_five"] = "LEAF glute 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10}; a look gets its glutes when it is rigged (re-equip or load after switching on)",
         ["log.chest_five"] = "LEAF chest 5s: running={0} steps={1} offset max={2} mean={3} caps up={4} side={5} in={6} resets={7} held(paused)={8} released={9} no-chest-rigs={10} faults={11} non-finite={12} capped={13} preset={14} {15}",
         ["log.loaded"] = "LEAF for Meitou {0} loaded (P1: cloth bones driven by leafcore). Watching for {1}.",
         ["log.p1_on"] = "LEAF on: {0} Harmony patch(es), garments: {1}; tuning and rig params from {2}; cloth clock = shown game time (0 while paused); wind 0 (W6); Liveliness from the Settings page (LeafLive)",

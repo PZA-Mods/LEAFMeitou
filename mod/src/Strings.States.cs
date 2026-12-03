@@ -20,6 +20,7 @@ public static partial class Strings
         t.Add("state.native_refused", "LEAF state rules: leafcore refused leaf_attach for '{0}' ({1}); the C# mirror of AttachState.h decides for it");
         t.Add("lod.native_refused", "LEAF LOD: leafcore refused leaf_lod ({0}); the C# mirror of LodPolicy.h decides");
         t.Add("lod.tier", "LEAF LOD '{0}': {1} -> {2} ({3} m)");
-        t.Add("lod.minute", "LEAF LOD (60 s): {0} of {1} wearers simulated, cap {2} (budget {3}), LEAF {4} ms/frame (minute avg {5}, peak {6} over {7} frames); counters: capCount {8}, capBudget {9}, held {10}, badDist {11}, overflow {12}, budget -{13}/+{14}, rate skips {15}; candidates {16} (+{17} / -{18}, {19}); LOD {20} ({21})");
+        t.Add("log.stop_motion", "LEAF cloth motion: {0} (Stop-motion: {1:0} steps per game second; Stepped with distance: the 30 / 15 Hz LOD frame skipping; Smooth: every drawn frame) ({2})");
+        t.Add("lod.minute", "LEAF LOD (60 s): {0} of {1} wearers simulated, cap {2} (budget {3}), LEAF {4} ms/frame (minute avg {5}, peak {6} over {7} frames); counters: capCount {8}, capBudget {9}, held {10}, badDist {11}, overflow {12}, budget -{13}/+{14}, rate skips {15}; candidates {16} (+{17} / -{18}, {19}); LOD {20} ({21}); cloth motion: {22}");
     }
 }

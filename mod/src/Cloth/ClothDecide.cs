@@ -22,12 +22,19 @@ namespace PZA.LEAF.Meitou.Cloth;
 
 public enum ClothKind { Skip, Cloth, Pack, Head, Cape, Strips }   // Strips (2026-11-21): armour the class rule keeps still, its strips swing
 
-public sealed record ClothChoice(ClothKind Kind, string Why, int Class = -1, int Material = -1, float LoosePct = -1, string? RuleFrom = null, string? RigMesh = null, bool ForceSheet = false);
+public sealed record ClothChoice(ClothKind Kind, string Why, int Class = -1, int Material = -1, float LoosePct = -1, string? RuleFrom = null, string? RigMesh = null, bool ForceSheet = false, int PinMode = 0, bool WrapGrids = false);
 
 public static class ClothDecide
 {
     public const float RigidShare = 0.85f;   // ChainRig.h CLOTH_RIGID_SHARE
     public const int CopyMinPct = 10;        // ChainRig.h CLOTH_COPY_MIN_PCT
+    /// <summary>The looseness gate (pure; the fuzz drives it): CopyMinPct % loose, or "autocloth": "force". A share that is not finite never
+    /// passes on its own. (B1b, a lower cut-off with enough loose vertices, was left out 2026-12-01: it moved fitted clothing.)</summary>
+    public static bool LooseEnough(float share, bool force)
+    {
+        if (force) return true;
+        return float.IsFinite(share) && share * 100 >= CopyMinPct;
+    }
     const float HumanPelvisHeight = 9.95f, HumanThighLength = 4.47f, TorsoTopT = 0.4f;
     const float RTorso = 1.35f, RPelvis = 1.25f, RCalf = 0.50f, RUpperArm = 0.45f, RForearm = 0.38f;
 
@@ -191,8 +198,11 @@ public static class ClothDecide
     }
 
     /// <summary>Share (0..1) of the weighted vertices farther from the body than the loose distance; -1 when the body has under 4 capsules.</summary>
-    public static float LooseShare(OgreMesh m, Body body, float clothLoose)
+    public static float LooseShare(OgreMesh m, Body body, float clothLoose) => LooseShare(m, body, clothLoose, out _);
+
+    public static float LooseShare(OgreMesh m, Body body, float clothLoose, out int looseVerts)
     {
+        looseVerts = 0;
         if (body.Caps.Count < 4) return -1;
         float low = clothLoose * body.Race, high = 1.6f * clothLoose * body.Race;
         int total = 0, loose = 0;
@@ -209,6 +219,7 @@ public static class ClothDecide
                 if (d > (pos[v].Y < body.PelvisY ? low : high)) loose++;
             }
         }
+        looseVerts = loose;
         return total > 0 ? (float)loose / total : 0;
     }
 
@@ -257,7 +268,9 @@ public static class ClothDecide
         var dom = DominanceOf(meshBytes, mesh);
         var inv = CultureInfo.InvariantCulture;
         string domText = string.Format(inv, "{0} bone(s), {1:0}% of the vertices on one bone, {2}", dom.BonesUsed, 100 * dom.TopShare, dom.Source);
-        if (dom.Rigid)
+        int pinMode = LeafJsonRules.PinModeOf(rule);
+        bool wrapGrids = rule?.Wrap == true;
+        if (dom.Rigid && pinMode == 0)
         {
             if (IsPack(part) && rule?.RigMesh is null)
             {
@@ -273,7 +286,7 @@ public static class ClothDecide
         {
             cls = Math.Clamp(part.Record.GetInt("class", 0), 0, 3);
             mat = Math.Clamp(part.Record.GetInt("material type", 0), 0, 3);
-            if (k.AutoClothClass && (cls == 3 || cls == 2 || mat == 3) && rule?.RigMesh is null && !force)
+            if (k.AutoClothClass && (cls == 3 || cls == 2 || mat == 3) && rule?.RigMesh is null && !force && pinMode == 0)
                 return new(ClothKind.Strips, (cls == 3 ? "armour class heavy" : cls == 2 ? "armour class medium" : "metal plate") + ": kept still, its strips only", cls, mat);
         }
         if (rule?.RigMesh is not null)   // the plugin's precedence: leaf.json > auto-cloth (a hand rig wins)
@@ -282,8 +295,8 @@ public static class ClothDecide
                 : new(ClothKind.Cloth, $"leaf.json rig_mesh '{rule.RigMesh}': the auto-rig stands in for the hand rig (cape step not ported yet)", cls, mat, RuleFrom: from, RigMesh: rule.RigMesh);
         // 5. looseness
         float share = LooseShare(mesh, BodyOf(body, k.Thigh), k.ClothLoose);
-        if (share < 0) return new(ClothKind.Skip, "body bones missing (under 4 capsules)", cls, mat);
-        if (share * 100 < CopyMinPct && !force) return new(ClothKind.Skip, $"under {CopyMinPct}% loose", cls, mat, share);
+        if (share < 0 && pinMode == 0) return new(ClothKind.Skip, "body bones missing (under 4 capsules)", cls, mat);
+        if (pinMode == 0 && !LooseEnough(share, force)) return new(ClothKind.Skip, $"under {CopyMinPct}% loose", cls, mat, share);
         bool feelOverride = false;
         if (rule?.Feel is { } rf)
         {
@@ -291,8 +304,8 @@ public static class ClothDecide
             if (fc is { } c) { cls = c; if (c <= 1) mat = 0; feelOverride = true; }
         }
         bool cloak = rule?.Cloak == true;
-        string feel = cls switch { 0 => "cloth", 1 => "light", 2 => "medium", 3 => "heavy", _ => "unknown (light feel)" } + (mat == 2 ? ", chain" : "") + (feelOverride ? " (leaf.json)" : "") + (cloak ? ", cloak sheet" : "");
-        return new(ClothKind.Cloth, (force ? "leaf.json says \"autocloth\": \"force\" (" + from + "); " : rule?.Use == "autocloth" ? "leaf.json asks for auto-cloth; " : "") + "loose garment, feel " + feel, cls, mat, share, from, ForceSheet: cloak);
+        string feel = cls switch { 0 => "cloth", 1 => "light", 2 => "medium", 3 => "heavy", _ => "unknown (light feel)" } + (mat == 2 ? ", chain" : "") + (feelOverride ? " (leaf.json)" : "") + (cloak ? ", cloak sheet" : "") + (pinMode > 0 ? $", pin={rule?.Pin}" : "") + (wrapGrids ? ", wrap" : "");
+        return new(ClothKind.Cloth, (force ? "leaf.json says \"autocloth\": \"force\" (" + from + "); " : rule?.Use == "autocloth" ? "leaf.json asks for auto-cloth; " : "") + "loose garment, feel " + feel, cls, mat, share, from, ForceSheet: cloak, PinMode: pinMode, WrapGrids: wrapGrids);
     }
 
     /// <summary>ChainRig.cpp ConsiderHeadTails: a hat-slot item gets a rig for its free-hanging tails alone (a hachigane's, a bandana's). The
@@ -300,17 +313,48 @@ public static class ClothDecide
     /// leafcore's rig job (HeadTails.h FindTails, kind head): none -> state 0, the item stays Kenshi's.</summary>
     static ClothChoice HeadChoice(CharacterPart part, string bare, Keys k)
     {
-        if (!k.HeadTails || !Patches.Garments.HeadTails) return new(ClothKind.Skip, "slot Hat: head tails off (" + (k.HeadTails ? "the settings page" : "LEAF.ini HeadTails=0") + ")");
-        if (!k.BoneRoute) return new(ClothKind.Skip, "slot Hat: not the bone route (" + k + ")");
-        if (LeafJsonRules.Find(bare, part.Record?.StringId, out string? from) is { RigMesh: not null }) return new(ClothKind.Skip, "slot Hat: a leaf.json hand rig wins", RuleFrom: from);
+        var rule = LeafJsonRules.Find(bare, part.Record?.StringId, out string? from);
         int cls = -1, mat = -1;
         if (part.Record?.Type == global::Meitou.Data.Fcs.FcsRecordType.Armour)
         {
             cls = Math.Clamp(part.Record.GetInt("class", 0), 0, 3);
             mat = Math.Clamp(part.Record.GetInt("material type", 0), 0, 3);
-            if (cls == 3) return new(ClothKind.Skip, "slot Hat: heavy armour - kept still", cls, mat);
         }
-        return new(ClothKind.Head, "slot Hat: the tail rig decides (leafcore HeadTails)", cls, mat);
+        int pin = LeafJsonRules.PinModeOf(rule);
+        var word = LeafJsonRules.WordOf(rule);
+        bool optOut = (rule is { AutoCloth: false } && rule.Use is not "autocloth") || word == LeafJsonRules.Word.Off;
+        var kind = HatKind(rule?.RigMesh is not null, rule?.Use == "none", k.HeadTails && Patches.Garments.HeadTails, k.BoneRoute, cls, RigStore.HandRigReady,
+                           optOut, pin > 0, word == LeafJsonRules.Word.Force);
+        return kind switch
+        {
+            ClothKind.Cape => new(ClothKind.Cape, $"slot Hat: leaf.json rig_mesh '{rule!.RigMesh}': the hand rig, driven by the cape step", cls, mat, RuleFrom: from, RigMesh: rule.RigMesh),
+            ClothKind.Cloth when rule?.RigMesh is not null => new(ClothKind.Cloth, $"slot Hat: leaf.json rig_mesh '{rule.RigMesh}': the auto-rig stands in for the hand rig", cls, mat, RuleFrom: from, RigMesh: rule.RigMesh),
+            ClothKind.Cloth => new(ClothKind.Cloth, $"slot Hat: leaf.json pin={rule?.Pin} auto-rig", cls, mat, RuleFrom: from, ForceSheet: rule?.Cloak == true, PinMode: pin, WrapGrids: rule?.Wrap == true),
+            ClothKind.Head => new(ClothKind.Head, "slot Hat: the tail rig decides (leafcore HeadTails)", cls, mat),
+            _ => new(ClothKind.Skip, rule?.Use == "none" ? "slot Hat: leaf.json says \"use\": \"none\""
+                : !k.BoneRoute ? "slot Hat: not the bone route (" + k + ")"
+                : optOut ? "slot Hat: leaf.json opts this item out of auto-cloth"
+                : rule?.RigMesh is null && pin == 0 && !(k.HeadTails && Patches.Garments.HeadTails) ? "slot Hat: head tails off (" + (k.HeadTails ? "the settings page" : "LEAF.ini HeadTails=0") + ")"
+                : "slot Hat: medium/heavy armour - kept still", cls, mat, RuleFrom: from),
+        };
+    }
+
+    /// <summary>The hat slot's route (pure; the fuzz drives it). 2026-11-30 (user: "The Horn Ribbons - not moving AT ALL."): a leaf.json hand
+    /// rig (rig_mesh) on a hat-slot item was sent to Skip ("a hand rig wins", but nothing started it), so hand-rigged headwear (the Shek Horn
+    /// Ribbons, the Dust Rag Hood, a hand-rigged mane) never moved since 5a8b61b. Now a hand rig takes the hand-rig path (Cape, or the
+    /// auto-rig stand-in), whatever the head-tails switch or the armour class, as on every other slot; "use": "none" still keeps it still.
+    /// 2026-12-01 (auto-rig v2, merged from 9cdda1f): after the hand rig, a leaf.json opt-out ("autocloth": false, or a "use" that switches
+    /// auto-cloth off) keeps it still; a leaf.json "pin" auto-rigs the hat item with that pin (a headband ribbon), whatever the head-tails
+    /// switch; else the head-tails gate as before ("autocloth": "force" lets heavy armour's tails through).</summary>
+    public static ClothKind HatKind(bool handRig, bool useNone, bool tailsOn, bool boneRoute, int armourClass, bool handRigReady,
+                                    bool optOut = false, bool pinned = false, bool force = false)
+    {
+        if (useNone || !boneRoute) return ClothKind.Skip;
+        if (handRig) return handRigReady ? ClothKind.Cape : ClothKind.Cloth;
+        if (optOut) return ClothKind.Skip;
+        if (pinned) return ClothKind.Cloth;
+        if (!tailsOn || (armourClass >= 2 && !force)) return ClothKind.Skip;
+        return ClothKind.Head;
     }
 
     /// <summary>For the offline check: forget every cached choice (and re-read LEAF.ini).</summary>
@@ -324,7 +368,158 @@ public static class LeafJsonRules
     /// <summary>Force: "autocloth": "force" (the whitelist, LeafJson.h AC_RULE_FORCE, 2026-11-21): past the armour-class rule and the 10% gate.
     /// Feel: optional "feel": "cloth" | "light" | "medium" | "heavy" overriding the FCS armour class tuning for forced-cloth garments.
     /// Cloak: optional "cloak": true (2026-11-24): whole-garment draped cloak sheet mode (leaf_rig_params.forceSheet).</summary>
-    public sealed record Rule(string? Mesh, string? Item, string? Use, bool? AutoCloth, string? RigMesh, bool Force = false, string? Feel = null, bool Cloak = false);
+    public sealed record Rule(string? Mesh, string? Item, string? Use, bool? AutoCloth, string? RigMesh, bool Force = false, string? Feel = null, bool Cloak = false,
+                              string[]? Chains = null, string? Preset = null, float? MaxSwing = null,
+                              RuleTuning? Tuning = null, IReadOnlyDictionary<string, RuleTuning>? Rigs = null, RuleSpread? Spread = null, RuleFlight? Flight = null,
+                              string? Pin = null, bool Wrap = false);
+
+    /// <summary>leaf.json "chains" (body chains, LeafJson.h): 1..8 bone-name prefixes, each 1..47 characters from A-Z a-z 0-9 _ -, case ignored, no
+    /// duplicates (lower-cased). Null + why: the rule is dropped (as LeafJson.h drops the item).</summary>
+    public static string[]? ParseChains(JsonElement v, out string? why)
+    {
+        why = null;
+        if (v.ValueKind != JsonValueKind.Array) { why = "\"chains\" must be an array"; return null; }
+        int n = v.GetArrayLength();
+        if (n == 0) { why = "\"chains\" is empty"; return null; }
+        if (n > MaxChains) { why = $"\"chains\" has more than {MaxChains} prefixes"; return null; }
+        var list = new List<string>();
+        foreach (var e in v.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.String) { why = "a chain prefix must be a string"; return null; }
+            string p = e.GetString() ?? "";
+            if (p.Length is 0 or > 47 || !p.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-'))
+            { why = $"chain prefix \"{p}\" must be 1..47 characters from A-Z a-z 0-9 _ -"; return null; }
+            p = p.ToLowerInvariant();
+            if (list.Contains(p)) { why = $"chain prefix \"{p}\" is listed twice (case is ignored)"; return null; }
+            list.Add(p);
+        }
+        return list.ToArray();
+    }
+    public const int MaxChains = 8;
+    /// <summary>leaf.json tuning keys (LeafJson.h Tuning, clamped to its ranges); null = not set. 2026-11-28: read for hand rigs.</summary>
+    public sealed record RuleTuning(float? Stiffness, float? Looseness, float? WindDrag, float? MaxSwing, float? Gravity)
+    {
+        public bool Any => Stiffness is not null || Looseness is not null || WindDrag is not null || MaxSwing is not null || Gravity is not null;
+        /// <summary>LeafJson.h RigTuningFor: later wins per key.</summary>
+        public static RuleTuning Merge(params RuleTuning?[] layers)
+        {
+            float? s = null, l = null, w = null, m = null, g = null;
+            foreach (var t in layers) { if (t is null) continue; s = t.Stiffness ?? s; l = t.Looseness ?? l; w = t.WindDrag ?? w; m = t.MaxSwing ?? m; g = t.Gravity ?? g; }
+            return new RuleTuning(s, l, w, m, g);
+        }
+    }
+    /// <summary>"spread" (LeafJson.h SpreadRule): per grid, the open direction (model space); the speeds (m/s), the ease (s), the hold while open.</summary>
+    public sealed record RuleSpread(float FromMps, float FullMps, float EaseS, float Hold, IReadOnlyDictionary<string, System.Numerics.Vector3> Rigs);
+
+    static float? Num(JsonElement o, string key, float lo, float hi) =>
+        o.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? Math.Clamp((float)v.GetDouble(), lo, hi) : null;
+    static RuleTuning? TuningOf(JsonElement o)
+    {
+        var t = new RuleTuning(Num(o, "stiffness", 0, 1), Num(o, "looseness", 0, 1), Num(o, "wind_drag", 0, 4), Num(o, "max_swing", 0, 180), Num(o, "gravity", 0, 4));
+        return t.Any ? t : null;
+    }
+    static IReadOnlyDictionary<string, RuleTuning>? RigsOf(JsonElement it)
+    {
+        if (!it.TryGetProperty("rigs", out var r) || r.ValueKind != JsonValueKind.Object) return null;
+        var d = new Dictionary<string, RuleTuning>(StringComparer.Ordinal);
+        foreach (var p in r.EnumerateObject()) if (!p.Name.StartsWith('_') && p.Value.ValueKind == JsonValueKind.Object && TuningOf(p.Value) is { } t) d[p.Name] = t;
+        return d.Count > 0 ? d : null;
+    }
+    static RuleSpread? SpreadOf(JsonElement it, string label)
+    {
+        if (!it.TryGetProperty("spread", out var s) || s.ValueKind != JsonValueKind.Object) return null;
+        if (!s.TryGetProperty("rigs", out var r) || r.ValueKind != JsonValueKind.Object) { Leaf.Log(Strings.Format("log.spread_bad", label, "no \"rigs\"")); return null; }
+        var d = new Dictionary<string, System.Numerics.Vector3>(StringComparer.Ordinal);
+        foreach (var p in r.EnumerateObject())
+        {
+            if (p.Name.StartsWith('_')) continue;
+            if (p.Value.ValueKind != JsonValueKind.Array || p.Value.GetArrayLength() != 3 || p.Value.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.Number))
+            { Leaf.Log(Strings.Format("log.spread_bad", label, $"\"{p.Name}\" is not [x, y, z]")); return null; }
+            var a = p.Value.EnumerateArray().Select(e => Math.Clamp((float)e.GetDouble(), -1f, 1f)).ToArray();
+            var v = new System.Numerics.Vector3(a[0], a[1], a[2]);
+            if (v.LengthSquared() < 1e-4f) { Leaf.Log(Strings.Format("log.spread_bad", label, $"\"{p.Name}\" is a zero direction")); return null; }
+            d[p.Name] = v;
+        }
+        if (d.Count == 0) return null;
+        float from = Num(s, "from_speed", 0, 30) ?? 3.5f, full = Num(s, "full_speed", 0, 30) ?? 6f;
+        if (full < from + 0.05f) full = from + 0.5f;
+        return new RuleSpread(from, full, Num(s, "ease", 0.02f, 10) ?? 0.4f, Num(s, "hold", 0, 1) ?? 0.5f, d);
+    }
+    /// <summary>"flight" (LeafJson.h FlightRule, 2026-11-29): the cruise / dive directions per grid (model space), the ease (s), the hover and
+    /// cruise beats (Hz, degrees each way), the flight speeds (m/s) over which the cruise beat fades out.</summary>
+    public sealed record RuleFlight(float EaseS, float HoverHz, float HoverDeg, float CruiseHz, float CruiseDeg, float FadeFromMps, float FadeToMps,
+                                    IReadOnlyDictionary<string, System.Numerics.Vector3> Cruise, IReadOnlyDictionary<string, System.Numerics.Vector3> Dive);
+
+    static Dictionary<string, System.Numerics.Vector3>? DirsOf(JsonElement o, string label, string where)
+    {
+        var d = new Dictionary<string, System.Numerics.Vector3>(StringComparer.Ordinal);
+        if (!o.TryGetProperty("rigs", out var r)) return d;
+        if (r.ValueKind != JsonValueKind.Object) { Leaf.Log(Strings.Format("log.flight_bad", label, $"\"{where}\".\"rigs\" is not an object")); return null; }
+        foreach (var p in r.EnumerateObject())
+        {
+            if (p.Name.StartsWith('_')) continue;
+            if (p.Name == "*" || p.Value.ValueKind != JsonValueKind.Array || p.Value.GetArrayLength() != 3 || p.Value.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.Number))
+            { Leaf.Log(Strings.Format("log.flight_bad", label, $"\"{where}\".\"{p.Name}\" is not [x, y, z]")); return null; }
+            var a = p.Value.EnumerateArray().Select(e => Math.Clamp((float)e.GetDouble(), -1f, 1f)).ToArray();
+            var v = new System.Numerics.Vector3(a[0], a[1], a[2]);
+            if (!float.IsFinite(v.X + v.Y + v.Z) || v.LengthSquared() < 1e-4f) { Leaf.Log(Strings.Format("log.flight_bad", label, $"\"{where}\".\"{p.Name}\" is a zero direction")); return null; }
+            d[p.Name] = v;
+        }
+        return d;
+    }
+    /// <summary>A bad "flight" (or one without a "spread") is logged and ignored; the item and its spread stay (as LeafJson.h).</summary>
+    internal static RuleFlight? FlightOf(JsonElement it, string label, RuleSpread? spread)
+    {
+        if (!it.TryGetProperty("flight", out var f)) return null;
+        if (f.ValueKind != JsonValueKind.Object) { Leaf.Log(Strings.Format("log.flight_bad", label, "not an object")); return null; }
+        if (spread is null) { Leaf.Log(Strings.Format("log.flight_bad", label, "it moves the grids \"spread\" names; there is no spread")); return null; }
+        float hoverHz = 4f, hoverDeg = 25f, cruiseHz = 2f, cruiseDeg = 8f, from = 10f, to = 20f;
+        Dictionary<string, System.Numerics.Vector3>? cruise = new(StringComparer.Ordinal), dive = new(StringComparer.Ordinal);
+        if (f.TryGetProperty("hover", out var h))
+        {
+            if (h.ValueKind != JsonValueKind.Object) { Leaf.Log(Strings.Format("log.flight_bad", label, "\"hover\" is not an object")); return null; }
+            hoverHz = Num(h, "flap_hz", 0, 6) ?? hoverHz; hoverDeg = Num(h, "flap_deg", 0, 45) ?? hoverDeg;
+        }
+        if (f.TryGetProperty("cruise", out var c))
+        {
+            if (c.ValueKind != JsonValueKind.Object) { Leaf.Log(Strings.Format("log.flight_bad", label, "\"cruise\" is not an object")); return null; }
+            cruiseHz = Num(c, "flap_hz", 0, 6) ?? cruiseHz; cruiseDeg = Num(c, "flap_deg", 0, 45) ?? cruiseDeg;
+            from = Num(c, "fade_from", 0, 100) ?? from; to = Num(c, "fade_to", 0, 100) ?? to;
+            if (to < from + 0.1f) to = from + 5f;
+            cruise = DirsOf(c, label, "cruise"); if (cruise is null) return null;
+        }
+        if (f.TryGetProperty("dive", out var dv))
+        {
+            if (dv.ValueKind != JsonValueKind.Object) { Leaf.Log(Strings.Format("log.flight_bad", label, "\"dive\" is not an object")); return null; }
+            dive = DirsOf(dv, label, "dive"); if (dive is null) return null;
+        }
+        return new RuleFlight(Num(f, "ease", 0.02f, 10) ?? 0.3f, hoverHz, hoverDeg, cruiseHz, cruiseDeg, from, to, cruise, dive);
+    }
+    /// <summary>leaf.json "pin" (auto-rig v2, LeafJson.h PinModeOf): 0 legacy, 1 auto, 2 top, 3 rigid.</summary>
+    public static int PinModeOf(Rule? r) => r?.Pin switch { "auto" => 1, "top" => 2, "rigid" => 3, _ => 0 };
+
+    /// <summary>"pin" / "wrap" of one leaf.json item, as LeafJson.h reads them (pure; the fuzz drives it): a pin must be a non-empty string,
+    /// kept lower-cased when it is auto / top / rigid, else warned about and ignored; a wrap must be true or false. False = the item is
+    /// dropped (why says it); an ignored pin comes back as null with a warning.</summary>
+    public static bool ParsePinWrap(JsonElement it, out string? pin, out bool wrap, out string? why, out string? warning)
+    {
+        pin = null; wrap = false; why = null; warning = null;
+        if (it.ValueKind != JsonValueKind.Object) return true;
+        if (it.TryGetProperty("pin", out var p))
+        {
+            if (p.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(p.GetString())) { why = "\"pin\" must be a non-empty string (auto, top or rigid)"; return false; }
+            string v = p.GetString()!.ToLowerInvariant();
+            if (v is "auto" or "top" or "rigid") pin = v;
+            else warning = $"unknown pin \"{v}\" (known: auto, top, rigid); ignored";
+        }
+        if (it.TryGetProperty("wrap", out var w))
+        {
+            if (w.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) { why = "\"wrap\" must be true or false"; return false; }
+            wrap = w.ValueKind == JsonValueKind.True;
+        }
+        return true;
+    }
+
     public enum Word { None, Off, Ask, Force }
     /// <summary>LeafJson.h AutoClothRuleOf, mirrored: what a rule says about auto-cloth (a rig_mesh hand rig is decided before auto-cloth).</summary>
     public static Word WordOf(Rule? r)
@@ -373,7 +568,23 @@ public static class LeafJsonRules
                         string? mesh = S("mesh") is { } m ? Path.GetFileName(m).ToLowerInvariant() : null;
                         string? feel = S("feel")?.ToLowerInvariant();
                         bool cloak = it.TryGetProperty("cloak", out var cl) && cl.ValueKind == JsonValueKind.True;
-                        rules.Add(new Rule(mesh, S("item"), use, auto, S("rig_mesh"), force, feel, cloak));
+                        string[]? chains = null;
+                        if (it.TryGetProperty("chains", out var ch))
+                        {
+                            chains = ParseChains(ch, out string? why);
+                            if (chains is null || mesh is null || S("rig_mesh") is not null || it.TryGetProperty("attach", out _) || use is not null || force)
+                            {
+                                Leaf.Log(Strings.Format("log.leafjson_chains_bad", label, why ?? "\"chains\" needs \"mesh\" (the body mesh) and goes without rig_mesh / attach / use / \"autocloth\": \"force\""));
+                                continue;
+                            }
+                        }
+                        float? maxSwing = it.TryGetProperty("max_swing", out var ms) && ms.ValueKind == JsonValueKind.Number ? (float)ms.GetDouble() : null;
+                        var spread = SpreadOf(it, label);
+                        if (!ParsePinWrap(it, out string? pin, out bool wrap, out string? pwWhy, out string? pwWarn))
+                        { Leaf.Log(Strings.Format("log.leafjson_pin_bad", label, pwWhy ?? "")); continue; }
+                        if (pwWarn is not null) Leaf.Log(Strings.Format("log.leafjson_pin_bad", label, pwWarn));
+                        rules.Add(new Rule(mesh, S("item"), use, auto, S("rig_mesh"), force, feel, cloak, chains, S("preset")?.ToLowerInvariant(), maxSwing, TuningOf(it), RigsOf(it), spread, FlightOf(it, label, spread),
+                                           pin, wrap));
                     }
                 list.Add(new FileRules(label, rules));
                 Leaf.Log(Strings.Format("log.leafjson", label, rules.Count, rules.Count(r => r.RigMesh is not null)));
@@ -413,6 +624,7 @@ public static class LeafJsonRules
             Rule? best = null; int bestScore = 0;
             foreach (var r in files[fi].Rules)
             {
+                if (r.Chains is not null) continue;   // a body-chain rule is about a body mesh, never a worn item (FindChains)
                 if (r.Mesh is not null && r.Mesh != m) continue;
                 if (r.Item is not null && (itemId is null || r.Item != itemId)) continue;
                 int score = (r.Mesh is null ? 0 : 1) + (r.Item is null ? 0 : 2);
@@ -420,6 +632,18 @@ public static class LeafJsonRules
             }
             if (best is not null) { from = files[fi].Label; return best; }
         }
+        from = null;
+        return null;
+    }
+
+    /// <summary>The "chains" rule for a body mesh (file name, case ignored): the last mod in load order with one wins.</summary>
+    public static Rule? FindChains(string bodyMesh, out string? from)
+    {
+        string m = Path.GetFileName(bodyMesh).ToLowerInvariant();
+        var files = Load();
+        for (int fi = files.Count - 1; fi >= 0; fi--)
+            foreach (var r in files[fi].Rules)
+                if (r.Chains is not null && r.Mesh == m) { from = files[fi].Label; return r; }
         from = null;
         return null;
     }
