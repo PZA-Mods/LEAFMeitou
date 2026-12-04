@@ -371,17 +371,40 @@ public sealed unsafe class GluteChar
         _in = Vector3.Normalize(Vector3.Transform(Vector3.UnitZ, invBind));   // into the body (model +Z = front), in Pelvis space
         Interlocked.Increment(ref Live);
     }
-    ~GluteChar() => Interlocked.Decrement(ref Live);
+    ~GluteChar() { Interlocked.Decrement(ref Live); Report.Glute.Retire(Book); }
+    static int s_serial;
+    /// <summary>Its book in the glute ledger (0.6.3: counters in managed memory, written by its own step).</summary>
+    public readonly CounterLedger.Entry Book = Report.Glute.Open("glute " + Interlocked.Increment(ref s_serial));
+    public float OffMaxSeen;
+    public bool Retired => Book.IsRetired;
+
+    /// <summary>Leaves its table: counters folded once, the native spring freed now (0.6.3; was: only by the GC finalizer).</summary>
+    public void Retire()
+    {
+        if (Book.IsRetired) return;
+        _off = true;
+        Report.Glute.Retire(Book);
+        _h.Dispose();
+    }
+
+    void BookStep()
+    {
+        var n = Counters();
+        Span<long> v = stackalloc long[7] { n.Steps, n.Resets, n.UpCaps, n.SideCaps, n.InCaps, n.OffN, float.IsFinite(n.OffSum) ? (long)(n.OffSum * 1e6) : -1 };
+        Report.Glute.Update(Book, v);
+        if (float.IsFinite(n.OffMax) && n.OffMax > OffMaxSeen && n.OffMax < 100f) OffMaxSeen = n.OffMax;
+    }
 
     static readonly ConditionalWeakTable<object, GluteChar> s_byState = new();
     static readonly object s_create = new();
 
-    public static IEnumerable<GluteChar> All() { foreach (var kv in s_byState) yield return kv.Value; }
+    public static IEnumerable<GluteChar> All() { foreach (var kv in s_byState) if (!kv.Value.Retired) yield return kv.Value; }
 
     public LeafChestCounters Counters()
     {
         var n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) };
-        if (LeafCore.leaf_chest_get_counters(_h.DangerousGetHandle(), &n) != LeafCore.Ok) n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) };
+        try { if (_h.IsClosed || LeafCore.leaf_chest_get_counters(_h, &n) != LeafCore.Ok) n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) }; }
+        catch (ObjectDisposedException) { n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) }; }
         return n;
     }
 
@@ -390,7 +413,7 @@ public sealed unsafe class GluteChar
         if (s_byState.TryGetValue(state, out var c) && ReferenceEquals(c._asset, asset)) return c;
         lock (s_create)
         {
-            if (s_byState.TryGetValue(state, out c)) { if (ReferenceEquals(c._asset, asset)) return c; s_byState.Remove(state); }
+            if (s_byState.TryGetValue(state, out c)) { if (ReferenceEquals(c._asset, asset)) return c; s_byState.Remove(state); c.Retire(); }
             if (Live >= Max) return null;
             nint h = LeafCore.leaf_chest_create();
             if (h == 0) { Leaf.LogRule("glute refused", "LEAF glute spring refused: " + LeafCore.LastError()); return null; }
@@ -407,12 +430,12 @@ public sealed unsafe class GluteChar
 
     public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, bool ragdoll)
     {
-        if (_off || !GluteConfig.On) return;
+        if (_off || !GluteConfig.On || _h.IsClosed) return;
         if (bones.Length <= Math.Max(_r, Math.Max(_pelvis, Math.Max(_thighL, _thighR)))) return;
         if (ragdoll || States.ChestRelease(_state, out _))
         {
             if (!_released) { _released = true; Interlocked.Increment(ref Releases); }
-            LeafCore.leaf_chest_reset(_h.DangerousGetHandle()); _stepped = false;
+            LeafCore.leaf_chest_reset(_h); _stepped = false;
             return;
         }
         _released = false;
@@ -426,7 +449,7 @@ public sealed unsafe class GluteChar
             if (!Matrix4x4.Decompose(world, out _, out var qWorld, out var pWorld)) return;
             if (!_haveOrigin || Vector3.Distance(pWorld, _origin) > Leaf.RebaseDistance)
             {
-                if (_haveOrigin) LeafCore.leaf_chest_reset(_h.DangerousGetHandle());
+                if (_haveOrigin) LeafCore.leaf_chest_reset(_h);
                 _origin = new Vector3(MathF.Round(pWorld.X), MathF.Round(pWorld.Y), MathF.Round(pWorld.Z)); _haveOrigin = true;
             }
             var w = world; w.Translation -= _origin;
@@ -444,9 +467,12 @@ public sealed unsafe class GluteChar
             {   // the rigid-layer cap: a plate layer over the glutes; the body moves at most RigidCap so nothing pokes through
                 prm.MaxUp = MathF.Min(prm.MaxUp, GluteTransfer.RigidCap); prm.MaxSide = MathF.Min(prm.MaxSide, GluteTransfer.RigidCap); prm.MaxIn = MathF.Min(prm.MaxIn, GluteTransfer.RigidCap);
             }
-            int rc; fixed (float* off = _offs) rc = LeafCore.leaf_chest_step(_h.DangerousGetHandle(), &prm, pW, rinv, up, inn, dt, off);
+            int rc;
+            try { fixed (float* off = _offs) rc = LeafCore.leaf_chest_step(_h, &prm, pW, rinv, up, inn, dt, off); }
+            catch (ObjectDisposedException) { _off = true; return; }   // retired while this frame ran
             _stepped = true;
             if (rc != LeafCore.Ok) { _off = true; Interlocked.Increment(ref Faults); Leaf.Fault("glute", LeafCore.LastError()); return; }
+            BookStep();
         }
         else Interlocked.Increment(ref Held);
         if (!Matrix4x4.Decompose(bones[_pelvis], out var sSkin, out var qS, out _)) return;

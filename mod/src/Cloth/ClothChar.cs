@@ -50,13 +50,45 @@ public sealed unsafe class ClothChar
     ClothChar(ExtRig ext, Segment seg, object asset, nint driver, long key, bool recording)
     {
         Ext = ext; Seg = seg; Asset = asset; Driver = new DriverHandle(driver); Key = key; Id = Game.GameAccess.IdText(key); Recording = recording;
+        Book = Report.Cloth.Open(Id);
         _nb = ext.Nb; _nc = seg.Cloth.Nc; _base = seg.Base; _total = ext.Rig.BoneCount;
         _body = new float[_nb * 12]; _lastBody = new float[_nb * 12]; _out = new float[(_nb + _nc) * 12];
         _pos = new float[_nc * 3]; _prevPos = new float[_nc * 3];
         Interlocked.Increment(ref Live);
     }
 
-    ~ClothChar() => Interlocked.Decrement(ref Live);
+    ~ClothChar() { Interlocked.Decrement(ref Live); Report.Cloth.Retire(Book); }   // a backstop: its counters fold once (managed only)
+
+    /// <summary>This driver's book in the cloth ledger (counters in managed memory, written by its own step; 2026-12-04).</summary>
+    public readonly CounterLedger.Entry Book;
+    /// <summary>Its step time so far (ms) and the slowest step, copied by its own step: HostTick and the 5 s line read these, never native memory.</summary>
+    public double MsSumSeen, MsMaxSeen;
+    public bool Retired => Book.IsRetired;
+
+    /// <summary>The driver leaves (a new look, its character dropped): its counters fold into the ledger once, then its native driver is freed
+    /// NOW, under its lock (a step in flight holds the handle until it returns; later calls see Off). 0.6.3, the use-after-free TheIvoryDisaster
+    /// found: drivers used to be freed only by the GC finalizer, underneath threads still reading them.</summary>
+    public void Retire()
+    {
+        lock (Lock)
+        {
+            if (Book.IsRetired) return;
+            Off = true; OffWhy = "retired";
+            Report.Cloth.Retire(Book);
+            Driver.Dispose();
+        }
+    }
+
+    /// <summary>The ledger's cloth fields, from the driver's native counters (in Report.ClothFields order).</summary>
+    void BookStep()
+    {
+        var c = LeafCore.Counters(Driver);
+        Span<long> v = stackalloc long[14] { c.Steps, c.Paused, c.CapPushes, c.TetherClamps, c.LiftClamps, c.NonFinite, (long)c.ResetsJump + c.ResetsNaN,
+            c.Faults, c.BadBody, double.IsFinite(c.MsSum) ? (long)(c.MsSum * 1000.0) : -1, c.RecordedFrames, c.PushByPack, c.PushByWeapon, c.ExtraInside };
+        Report.Cloth.Update(Book, v);
+        if (double.IsFinite(c.MsSum) && c.MsSum >= 0) Volatile.Write(ref MsSumSeen, c.MsSum);
+        if (double.IsFinite(c.MsMax) && c.MsMax > MsMaxSeen && c.MsMax < 1e4) MsMaxSeen = c.MsMax;
+    }
 
     /// <summary>A driver for one wearer; null (logged) when leafcore refuses.</summary>
     public static ClothChar? Create(ExtRig ext, object asset, long key) => Create(ext, ext.Segments[0], asset, key);
@@ -129,9 +161,10 @@ public sealed unsafe class ClothChar
     {
         lock (Lock)
         {
+            if (Off || Driver.IsClosed) return false;
             ExtraKey = key;
             int rc;
-            fixed (LeafBoneCap* p = caps) rc = LeafCore.leaf_driver_set_extra_caps(Driver.DangerousGetHandle(), caps.Length == 0 ? null : p, caps.Length);
+            fixed (LeafBoneCap* p = caps) rc = LeafCore.leaf_driver_set_extra_caps(Driver, caps.Length == 0 ? null : p, caps.Length);
             if (rc != LeafCore.Ok)
             {
                 ExtraCount = 0;
@@ -153,6 +186,7 @@ public sealed unsafe class ClothChar
 
     void StepLocked(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale)
     {
+        if (Off || Driver.IsClosed) return;   // retired while this frame waited
         int nb = _nb, n = nb + _nc;   // the driver's own frame: body + this garment's cloth
         if (bones.Length != _total) { Refused++; Leaf.LogRule("palette size", Strings.Format("log.palette_size", Id, bones.Length, _total)); return; }
 
@@ -247,9 +281,14 @@ public sealed unsafe class ClothChar
         var tuning = LeafLive.Tuning(gc.Tuning, gc.Kind, gc.ArmourClass, gc.ArmourMaterial, gc.WornName);
         if (_air.Weight > 0f) tuning.MaxLiftDeg = FlightAir.LiftCap(tuning.MaxLiftDeg, _air.Weight);   // flying: the cloth may trail level (2026-11-30)
         int rc;
-        fixed (float* body = _body, o = _out)
-            rc = LeafCore.leaf_driver_step(Driver.DangerousGetHandle(), body, nb, &si, &tuning, o, n);
+        try
+        {
+            fixed (float* body = _body, o = _out)
+                rc = LeafCore.leaf_driver_step(Driver, body, nb, &si, &tuning, o, n);
+        }
+        catch (ObjectDisposedException) { Off = true; OffWhy = "retired"; return; }
         _stepped = true;
+        BookStep();
         LastDt = dt;
         if (rc == LeafCore.EFaulted)
         {
@@ -278,7 +317,7 @@ public sealed unsafe class ClothChar
         _lastWorld = world;
         _haveOut = true;
         _pos.AsSpan().CopyTo(_prevPos);
-        fixed (float* xyz = _pos) LeafCore.leaf_driver_cloth_positions(Driver.DangerousGetHandle(), xyz, _nc);
+        fixed (float* xyz = _pos) LeafCore.leaf_driver_cloth_positions(Driver, xyz, _nc);
         _dumpWorld = world; _dumpDt = dt; _dumpTick = ClothClock.Tick;
         WriteOut(bones, previous, snap);
 
@@ -345,7 +384,7 @@ public sealed unsafe class ClothChar
     }
 
     // ---- reading (host thread, under the lock)
-    public LeafCounters Counters() => LeafCore.Counters(Driver.DangerousGetHandle());
+    public LeafCounters Counters() => LeafCore.Counters(Driver);
 
     public readonly record struct BoneRow(int Group, int Order, string Bone, string Parent, bool Pinned, Vector3 Pos, Quaternion Rot, Vector3 Vel);
 
@@ -392,7 +431,7 @@ public sealed unsafe class ClothChar
         {
             int rc;
             fixed (byte* p = LeafCore.Z(path), r = LeafCore.Z(reason))
-                rc = LeafCore.leaf_driver_record_dump(Driver.DangerousGetHandle(), p, r);
+                rc = LeafCore.leaf_driver_record_dump(Driver, p, r);
             return rc == LeafCore.Ok ? null : LeafCore.LastError();
         }
     }
@@ -422,7 +461,7 @@ public static class ClothTable
     {
         foreach (var kv in ByState)
             foreach (var c in kv.Value)
-                if (c is not null) yield return c;
+                if (c is not null && !c.Retired) yield return c;
     }
 
     /// <summary>The state's drivers for this asset (made on first need; an entry stays null when capped or refused). Pose workers call it.</summary>
@@ -436,6 +475,7 @@ public static class ClothTable
             {
                 if (arr.Length == ext.Segments.Length && arr.Any(c => c is not null) && arr.All(c => c is null || ReferenceEquals(c.Asset, asset))) return arr;
                 ByState.Remove(state);   // a new look: the old drivers go (reset to bind with the new asset, docs/rig-patch.md 5)
+                foreach (var oc in arr) oc?.Retire();   // 0.6.3: freed now, their counters folded once (never by the finalizer under a reader)
                 var old = arr.FirstOrDefault(c => c is not null);
                 if (old is not null) Leaf.LogRule("new look", Strings.Format("log.new_look", old.Id));
             }
@@ -454,6 +494,8 @@ public static class ClothTable
 
     public static void Drop(object state)
     {
-        if (ByState.TryGetValue(state, out _)) lock (s_create) ByState.Remove(state);
+        if (!ByState.TryGetValue(state, out _)) return;
+        lock (s_create)
+            if (ByState.TryGetValue(state, out var arr)) { ByState.Remove(state); foreach (var c in arr) c?.Retire(); }
     }
 }

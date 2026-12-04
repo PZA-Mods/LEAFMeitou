@@ -222,7 +222,7 @@ public sealed unsafe class CapeChar
                 _extraKey = extraKey; _extraSet = true;
                 var ex = extra ?? [];
                 int erc;
-                fixed (LeafBoneCap* e = ex) erc = LeafCore.leaf_cape_set_extra_caps(_h.DangerousGetHandle(), ex.Length == 0 ? null : e, ex.Length);
+                fixed (LeafBoneCap* e = ex) erc = LeafCore.leaf_cape_set_extra_caps(_h, ex.Length == 0 ? null : e, ex.Length);
                 if (erc != LeafCore.Ok) Leaf.LogRule("cape extra refused", Strings.Format("log.extra_refused", Id, Seg.Spec.WornName, ex.Length, LeafCore.LastError()));
                 else Leaf.LogRule("cape extra", Strings.Format("log.extra_set", Id, Seg.Spec.WornName, ex.Count(c => c.Kind == LeafCore.BoneCapPack), ex.Count(c => c.Kind == LeafCore.BoneCapWeapon)));
             }
@@ -262,12 +262,12 @@ public sealed unsafe class CapeChar
             int wantSolver = Solver;
             if (wantSolver != _solver)
             {
-                int src = LeafCore.leaf_cape_set_solver(_h.DangerousGetHandle(), wantSolver, null);
+                int src = LeafCore.leaf_cape_set_solver(_h, wantSolver, null);
                 if (src == LeafCore.Ok) _solver = wantSolver;
             }
             if (_hasFlight)   // 2026-11-29: the wearer's flight mode from PZA's WASD & Controller Support (ground when it is missing / the wearer walks)
-                LeafCore.leaf_cape_set_flight(_h.DangerousGetHandle(), flyMode, flyMps);
-            fixed (float* body = _body, o = _out) rc = LeafCore.leaf_cape_step_palette(_h.DangerousGetHandle(), &prm, body, _nb, &inp, o, _nb + _nc, &info);
+                LeafCore.leaf_cape_set_flight(_h, flyMode, flyMps);
+            fixed (float* body = _body, o = _out) rc = LeafCore.leaf_cape_step_palette(_h, &prm, body, _nb, &inp, o, _nb + _nc, &info);
             if (rc != LeafCore.Ok)
             {
                 Refused++;
@@ -372,7 +372,7 @@ public sealed unsafe class CapeChar
     public LeafCapeCounters Counters()
     {
         var c = new LeafCapeCounters { Size = (uint)sizeof(LeafCapeCounters) };
-        LeafCore.leaf_cape_get_counters(_h.DangerousGetHandle(), &c);
+        LeafCore.leaf_cape_get_counters(_h, &c);
         return c;
     }
 
@@ -446,7 +446,7 @@ public sealed unsafe class CapeChar
         if (r * c == 0) return l;
         var buf = new float[r * c * 3];
         int rc;
-        fixed (float* b = buf) rc = LeafCore.leaf_cape_grid_points(_h.DangerousGetHandle(), grid, b, buf.Length);
+        fixed (float* b = buf) rc = LeafCore.leaf_cape_grid_points(_h, grid, b, buf.Length);
         if (rc != LeafCore.Ok) return l;
         for (int i = 0; i < r * c; i++) l.Add(new Vector3(buf[i * 3], buf[i * 3 + 1], buf[i * 3 + 2]) + _origin);
         return l;

@@ -680,21 +680,21 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_rig_destroy(nint rig);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_driver_create(nint rig, float thighRadius);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int leaf_driver_step(nint d, float* body, int nb, LeafStepIn* stepIn, LeafTuning* t, float* o, int nOut);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_cloth_positions(nint d, float* xyz, int nc);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_counters(nint d, LeafCounters* o);
+    public static extern int leaf_driver_step(DriverHandle d, float* body, int nb, LeafStepIn* stepIn, LeafTuning* t, float* o, int nOut);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_cloth_positions(DriverHandle d, float* xyz, int nc);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_counters(DriverHandle d, LeafCounters* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_driver_destroy(nint d);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     public static extern int leaf_driver_record_begin(nint d, int maxFrames, byte* garment, byte* who, byte* bodySkel);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_record_dump(nint d, byte* path, byte* reason);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_record_dump(DriverHandle d, byte* path, byte* reason);
 
     // ---- chest spring (ABI 2, LEAF\src\ChestJiggle.h)
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_chest_params_default(LeafChestParams* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_chest_create();
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int leaf_chest_step(nint c, LeafChestParams* p, float* pW, float* rinv, float* upL, float* inL, float dt, float* off);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_chest_reset(nint c);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_chest_get_counters(nint c, LeafChestCounters* o);
+    public static extern int leaf_chest_step(ChestHandle c, LeafChestParams* p, float* pW, float* rinv, float* upL, float* inL, float dt, float* off);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_chest_reset(ChestHandle c);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_chest_get_counters(ChestHandle c, LeafChestCounters* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_chest_destroy(nint c);
 
     // ---- ABI 3: the mesh-only cloth decision (LEAF\src\AutoClothDecide.h) and the driver's body capsules
@@ -725,7 +725,7 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_attach_create();
     /// <summary>p null = defaults; now = seconds, monotonic. Feed every frame, also frames the character is not simulated.</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int leaf_attach_step(nint a, LeafAttachParams* p, LeafAttachIn* i, float now, LeafAttachOut* o);
+    public static extern int leaf_attach_step(AttachHandle a, LeafAttachParams* p, LeafAttachIn* i, float now, LeafAttachOut* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_attach_fired(nint a, int* fired, int n);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern byte* leaf_attach_rule_name(int rule);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern byte* leaf_attach_action_name(int action);
@@ -736,10 +736,10 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_lod_create();
     /// <summary>tiers[i] = the LeafTier for chars[i]; more than 64 characters: the rest get None (counted in Overflow).</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int leaf_lod_decide(nint l, LeafLodParams* p, LeafLodChar* chars, int n, float now, int* tiers);
+    public static extern int leaf_lod_decide(LodHandle l, LeafLodParams* p, LeafLodChar* chars, int n, float now, int* tiers);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int leaf_lod_budget_feed(nint l, LeafLodParams* p, float leafMs, float now, float dt);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_lod_get_counters(nint l, LeafLodCounters* o);
+    public static extern int leaf_lod_budget_feed(LodHandle l, LeafLodParams* p, float leafMs, float now, float dt);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_lod_get_counters(LodHandle l, LeafLodCounters* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_lod_destroy(nint l);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_lod_should_step(int tier, uint frame, uint id);
     /// <summary>The dt to hand a reduced-rate solver (lod::RateAcc); acc is the caller's accumulator (start at 0).</summary>
@@ -870,7 +870,7 @@ public static unsafe class LeafCore
 
     // ---- ABI 12: extra colliders on a garment driver (packs, weapons) and a pack rig's own bag capsules
     /// <summary>Replaces the set (n 0 = none). All or nothing: any refused capsule -> EArg and the set is left empty. Not during a step.</summary>
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_set_extra_caps(nint d, LeafBoneCap* caps, int n);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_driver_set_extra_caps(DriverHandle d, LeafBoneCap* caps, int n);
     /// <summary>Returns the rig's bag-capsule count; i = -1 with out null = the count only.</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_rig_bag_cap(nint rig, int i, LeafBoneCap* o);
 
@@ -891,9 +891,9 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_bone_role(nint c, int i);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_bind(nint c, int i, float* xf8);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_step(nint c, LeafCapeParams* p, LeafCapeIn* i, LeafCapeOut* o, float* bones, int nBones);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_grid_points(nint c, int g, float* xyz, int n);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_grid_points(CapeHandle c, int g, float* xyz, int n);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_chain_points(nint c, int h, float* xyz, int n);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_get_counters(nint c, LeafCapeCounters* o);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_get_counters(CapeHandle c, LeafCapeCounters* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_cape_destroy(nint c);
     public static LeafCapeParams DefaultCapeParams() { var p = new LeafCapeParams { Size = (uint)sizeof(LeafCapeParams) }; leaf_cape_params_default(&p); return p; }
 
@@ -908,7 +908,7 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_grid(nint c, int g, LeafCapeGridCfg* cfg);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_spread_state(nint c, int g, float* out3);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_grid_flight(nint c, int g, LeafCapeFlightCfg* cfg);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_flight(nint c, int mode, float mps);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_flight(CapeHandle c, int mode, float mps);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_flight_state(nint c, float* out6);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_flight_air(LeafFlightAirTrack* t, LeafFlightAirIn* input, float* out3);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_sail_sway(LeafSailTrack* t, LeafSailIn* input, float* out3);
@@ -918,14 +918,14 @@ public static unsafe class LeafCore
     /// <summary>Settings.cpp on a COPY of LEAF.ini; liveliness 0..5 written into the copy first, -1 = the copy's own. Windows only.</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_params_from_ini(byte* iniCopyPath, int liveliness, LeafCapeParams* p, LeafCapeIni* ini);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_inertia(nint c, int on, float seconds);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_extra_caps(nint c, LeafBoneCap* caps, int n);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_step_palette(nint c, LeafCapeParams* p, float* body, int nb, LeafCapePaletteIn* i, float* o, int nOut, LeafCapeOut* info);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_extra_caps(CapeHandle c, LeafBoneCap* caps, int n);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_step_palette(CapeHandle c, LeafCapeParams* p, float* body, int nb, LeafCapePaletteIn* i, float* o, int nOut, LeafCapeOut* info);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_reset(nint c);
 
     // ---- ABI 26: Meitou-only XPBD cloth solver for hand-rigged capes (XpbdCloth.h)
     public const int SolverLegacy = 0, SolverXpbd = 1;
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_xpbd_params_default(LeafXpbdParams* o);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_solver(nint c, int solver, LeafXpbdParams* xp);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_set_solver(CapeHandle c, int solver, LeafXpbdParams* xp);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_cape_get_solver(nint c);
     public static LeafXpbdParams DefaultXpbdParams() { var p = new LeafXpbdParams { Size = (uint)sizeof(LeafXpbdParams) }; leaf_xpbd_params_default(&p); return p; }
 
@@ -934,10 +934,10 @@ public static unsafe class LeafCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_beads_frame_default(LeafBeadsFrame* o);
     /// <summary>kind: BeadsRadiant (1) or BeadsPrayer (2).</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern nint leaf_beads_create(int kind);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_beads_step(nint b, LeafBeadsParams* p, LeafBeadsFrame* f, LeafBeadsOut* o);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_beads_step(BeadsHandle b, LeafBeadsParams* p, LeafBeadsFrame* f, LeafBeadsOut* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int leaf_beads_cap(nint b, int i, float* a, float* bEnd, float* r, int* kind, float* baseR, float* fallback);
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_beads_get_counters(nint b, LeafBeadsCounters* o);
+    public static extern int leaf_beads_cap(BeadsHandle b, int i, float* a, float* bEnd, float* r, int* kind, float* baseR, float* fallback);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int leaf_beads_get_counters(BeadsHandle b, LeafBeadsCounters* o);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void leaf_beads_destroy(nint b);
 
     public static LeafBeadsParams DefaultBeadsParams() { var p = new LeafBeadsParams { Size = (uint)sizeof(LeafBeadsParams) }; leaf_beads_params_default(&p); return p; }
@@ -990,10 +990,13 @@ public static unsafe class LeafCore
         return p;
     }
 
-    public static LeafCounters Counters(nint d)
+    /// <summary>A driver's counters (zeros when the handle is closed or invalid). 2026-12-04: takes the SafeHandle, so the marshaller holds it
+    /// alive for the call (the use-after-free TheIvoryDisaster found came from raw handles freed by the GC finalizer underneath).</summary>
+    public static LeafCounters Counters(DriverHandle d)
     {
         var c = new LeafCounters { Size = (uint)sizeof(LeafCounters) };
-        if (d == 0 || leaf_driver_counters(d, &c) != Ok) c = new LeafCounters { Size = (uint)sizeof(LeafCounters) };
+        try { if (d.IsInvalid || d.IsClosed || leaf_driver_counters(d, &c) != Ok) c = new LeafCounters { Size = (uint)sizeof(LeafCounters) }; }
+        catch (ObjectDisposedException) { c = new LeafCounters { Size = (uint)sizeof(LeafCounters) }; }
         return c;
     }
 }

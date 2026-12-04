@@ -1,4 +1,4 @@
-# LEAF on Meitou (beta 0.5.5)
+# LEAF on Meitou (beta 0.6.3)
 
 **LEAF, the Loose Ends Attachment Framework**, makes loose coats, capes, cloaks, ponchos, backpacks and the free-hanging tails of headbands
 move with real physics in Meitou: they swing when you start, stop and turn, lift when you run, and move with the game's wind and sand
@@ -23,7 +23,7 @@ Nothing fires while you type in a text box.
   window). Everything you change is kept.
 
 ## Requires
-**Meitou 0.20.1 and newer**, Windows 64-bit. Checked on Meitou 0.20.1 through 0.24.0 and the 0.24.1 nightly; no upper version cap.
+**Meitou 0.20.1 and newer**, Windows 64-bit. Checked on Meitou 0.20.1 through 0.26.2 and the 0.26.3 nightly; no upper version cap.
 
 ## Install
 - Subscribe to the Workshop item and enable **LEAF** in Meitou's mod list (Meitou loads only its own part of the folder).

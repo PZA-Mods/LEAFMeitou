@@ -17,24 +17,32 @@ public static class Report
     static long s_capeSteps, s_capeWind, s_capeTitle;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
+    // 0.6.3 (2026-12-04): the ledgers the 5 s lines read (CounterLedger: managed copies written by each owner's own step, folded once when it
+    // leaves, sanity-checked per owner). Bounds are per second of real time and generous: a step-like count can't pass a frame rate no game
+    // reaches (400 Hz); a bigger jump is garbage (the 0.6.2 logs: billions from freed memory) and becomes an anomaly, never a total.
+    public static readonly string[] ClothFields = ["steps", "paused", "pushes", "tether", "lift", "non-finite", "resets", "faults", "bad-body",
+        "step-us", "recorded", "pack-pushes", "weapon-pushes", "extra-inside"];
+    public static readonly CounterLedger Cloth = new("cloth", ClothFields,
+        [400, 400, 5e6, 5e6, 5e6, 1e6, 400, 10, 400, 2e6, 400, 5e6, 5e6, 1e6]);
+    public static readonly string[] SpringFields = ["steps", "resets", "up-caps", "side-caps", "in-caps", "offset-n", "offset-sum-u"];
+    static readonly double[] s_springBounds = [400, 400, 400, 400, 400, 800, 4e9];
+    public static readonly CounterLedger Chest = new("chest", SpringFields, s_springBounds);
+    public static readonly CounterLedger Glute = new("glute", SpringFields, s_springBounds);
+
     static long s_chestSteps;
 
     /// <summary>The chest spring's 5 s line (the plugin's "chest spring (5 s)" counters, summed over the characters).</summary>
     static void ChestLine()
     {
         var all = ChestChar.All().ToList();
-        if (all.Count == 0 && ChestChar.Releases == 0 && ChestChar.Faults == 0) return;
-        long steps = 0, up = 0, side = 0, inn = 0, resets = 0, offN = 0; float offMax = 0; double offSum = 0;
-        foreach (var c in all)
-        {
-            var n = c.Counters();
-            steps += n.Steps; up += n.UpCaps; side += n.SideCaps; inn += n.InCaps; resets += n.Resets; offN += n.OffN; offSum += n.OffSum;
-            offMax = Math.Max(offMax, n.OffMax);
-        }
+        var t = Chest.Totals(all.Select(c => c.Book));
+        if (all.Count == 0 && t[0] == 0 && ChestChar.Releases == 0 && ChestChar.Faults == 0) return;
+        long steps = t[0], resets = t[1], up = t[2], side = t[3], inn = t[4], offN = t[5]; double offSum = t[6] / 1e6;
+        float offMax = all.Count > 0 ? all.Max(c => c.OffMaxSeen) : 0f;
         long d = steps - s_chestSteps; s_chestSteps = steps;
         Leaf.Log(Strings.Format("log.chest_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
             (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), up, side, inn, resets, ChestChar.Held, ChestChar.Releases, ChestRig.NoChestRigs,
-            ChestChar.Faults, ChestChar.NonFinite, ChestChar.Capped, ChestConfig.Preset, ChestConfig.On ? "on" : "OFF (setting)"));
+            ChestChar.Faults, ChestChar.NonFinite, ChestChar.Capped, ChestConfig.Preset, ChestConfig.On ? "on" : "OFF (setting)", Chest.Anomalies));
     }
 
     static long s_gluteSteps;
@@ -44,18 +52,15 @@ public static class Report
     static void GluteLine()
     {
         var all = GluteChar.All().ToList();
-        if (all.Count == 0 && GluteChar.Releases == 0 && GluteChar.Faults == 0) return;
-        long steps = 0, offN = 0; float offMax = 0; double offSum = 0; int capped = 0;
-        foreach (var c in all)
-        {
-            var n = c.Counters();
-            steps += n.Steps; offN += n.OffN; offSum += n.OffSum; offMax = Math.Max(offMax, n.OffMax);
-            if (c.Capped) capped++;
-        }
+        var t = Glute.Totals(all.Select(c => c.Book));
+        if (all.Count == 0 && t[0] == 0 && GluteChar.Releases == 0 && GluteChar.Faults == 0) return;
+        long steps = t[0], offN = t[5]; double offSum = t[6] / 1e6;
+        float offMax = all.Count > 0 ? all.Max(c => c.OffMaxSeen) : 0f;
+        int capped = all.Count(c => c.Capped);
         long d = steps - s_gluteSteps; s_gluteSteps = steps;
         Leaf.Log(Strings.Format("log.glute_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
             (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), capped, GluteChar.Held, GluteChar.Releases, GluteChar.Faults, GluteChar.NonFinite,
-            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)"));
+            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)", Glute.Anomalies));
     }
 
     public static void Tick()
@@ -69,26 +74,14 @@ public static class Report
         if (all.Count == 0 && RigPatches.ExtBuilds == 0) return;   // silent until a LEAF look exists
 
 
-        long steps = 0, paused = 0, held = 0, pushes = 0, tether = 0, lift = 0, nonFinite = 0, resets = 0, refused = 0, dtClamps = 0, faults = 0,
-            badBody = 0, nonFiniteOut = 0, off = 0, recorded = 0;
-        double msSum = 0, msMax = 0;
-        foreach (var c in all)
-        {
-            LeafCounters n;
-            lock (c.Lock) n = c.Counters();
-            steps += n.Steps; paused += n.Paused; held += c.Held; pushes += n.CapPushes; tether += n.TetherClamps; lift += n.LiftClamps;
-            nonFinite += n.NonFinite; resets += n.ResetsJump + n.ResetsNaN; refused += c.Refused; dtClamps += c.DtClamps; faults += n.Faults;
-            badBody += n.BadBody; nonFiniteOut += c.NonFiniteOut; msSum += n.MsSum; msMax = Math.Max(msMax, n.MsMax); recorded += n.RecordedFrames;
-            if (c.Off) off++;
-        }
-        long extraDrivers = 0, packPush = 0, weaponPush = 0, extraInside = 0;
-        foreach (var c in all)
-        {
-            if (c.ExtraCount == 0) continue;
-            LeafCounters n;
-            lock (c.Lock) n = c.Counters();
-            extraDrivers++; packPush += n.PushByPack; weaponPush += n.PushByWeapon; extraInside += n.ExtraInside;
-        }
+        // 0.6.3: every number from the cloth ledger (managed, folded once per driver, sanity-checked) or the drivers' own managed fields
+        var t = Cloth.Totals(all.Select(c => c.Book));
+        long steps = t[0], paused = t[1], pushes = t[2], tether = t[3], lift = t[4], nonFinite = t[5], resets = t[6], faults = t[7], badBody = t[8],
+            recorded = t[10], packPush = t[11], weaponPush = t[12], extraInside = t[13];
+        double msSum = t[9] / 1000.0, msMax = all.Count > 0 ? all.Max(c => c.MsMaxSeen) : 0;
+        long held = 0, refused = 0, dtClamps = 0, nonFiniteOut = 0, off = 0;
+        foreach (var c in all) { held += c.Held; refused += c.Refused; dtClamps += c.DtClamps; nonFiniteOut += c.NonFiniteOut; if (c.Off) off++; }
+        long extraDrivers = all.Count(c => c.ExtraCount > 0);
         if (extraDrivers > 0 || LookColliders.Looks > 0)
             Leaf.Log(Strings.Format("log.extra_five", extraDrivers, packPush, weaponPush, extraInside, LookColliders.Looks, LookColliders.Applied, LookColliders.Refused,
                 LeafLive.Current.Backpack ? "on" : "off", LeafLive.Current.Weapons ? "on" : "off"));
@@ -109,7 +102,8 @@ public static class Report
         Leaf.Log(Strings.Format("log.five", all.Count, ClothChar.Live, steps, dSteps, paused, dPaused, held, dHeld, pushes, tether, lift, nonFinite, resets,
             refused, dtClamps, faults, off, badBody, nonFiniteOut, steps > 0 ? (msSum / Math.Max(1, steps)).ToString("0.000", Inv) : "-",
             msMax.ToString("0.000", Inv), dRep, RigPatches.PadHits, RigPatches.ShortShapeHits, RigPatches.PortraitPads,
-            ClothClock.Paused ? "paused" : "running", ClothClock.Speed.ToString("0.##", Inv), recorded, Leaf.GuardTrips, Leaf.Exceptions, Leaf.On ? "on" : "OFF " + Leaf.OffWhy));
+            ClothClock.Paused ? "paused" : "running", ClothClock.Speed.ToString("0.##", Inv), recorded, Leaf.GuardTrips, Leaf.Exceptions, Leaf.On ? "on" : "OFF " + Leaf.OffWhy,
+            Cloth.Anomalies));
 
         // palette sanity on the first driven wearer: its cloth bone nb's translation, all finite
         var first = all.FirstOrDefault(c => !c.Off);

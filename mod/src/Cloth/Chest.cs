@@ -110,13 +110,35 @@ public sealed unsafe class ChestChar
     Vector3 _origin;
     readonly float[] _off = new float[6];
 
-    ChestChar(ChestRig rig, object asset, object state, nint h) { Rig = rig; Asset = asset; _state = state; _h = new ChestHandle(h); Interlocked.Increment(ref Live); }
-    ~ChestChar() => Interlocked.Decrement(ref Live);
+    ChestChar(ChestRig rig, object asset, object state, nint h) { Rig = rig; Asset = asset; _state = state; _h = new ChestHandle(h); Book = Report.Chest.Open("chest " + s_serial++); Interlocked.Increment(ref Live); }
+    ~ChestChar() { Interlocked.Decrement(ref Live); Report.Chest.Retire(Book); }
+    static int s_serial;
+    /// <summary>Its book in the chest ledger (0.6.3: counters in managed memory, written by its own step).</summary>
+    public readonly CounterLedger.Entry Book;
+    public float OffMaxSeen;
+    public bool Retired => Book.IsRetired;
+
+    /// <summary>Leaves its table: counters folded once, the native spring freed now (0.6.3; was: only by the GC finalizer).</summary>
+    public void Retire()
+    {
+        if (Book.IsRetired) return;
+        Off = true;
+        Report.Chest.Retire(Book);
+        _h.Dispose();
+    }
+
+    void BookStep()
+    {
+        var n = Counters();
+        Span<long> v = stackalloc long[7] { n.Steps, n.Resets, n.UpCaps, n.SideCaps, n.InCaps, n.OffN, float.IsFinite(n.OffSum) ? (long)(n.OffSum * 1e6) : -1 };
+        Report.Chest.Update(Book, v);
+        if (float.IsFinite(n.OffMax) && n.OffMax > OffMaxSeen && n.OffMax < 100f) OffMaxSeen = n.OffMax;
+    }
 
     static readonly ConditionalWeakTable<object, ChestChar> s_byState = new();
     static readonly object s_create = new();
 
-    public static IEnumerable<ChestChar> All() { foreach (var kv in s_byState) yield return kv.Value; }
+    public static IEnumerable<ChestChar> All() { foreach (var kv in s_byState) if (!kv.Value.Retired) yield return kv.Value; }
 
     /// <summary>The state's chest spring for this asset (made on first need); null when capped or refused.</summary>
     public static ChestChar? For(object state, object asset, ChestRig rig)
@@ -128,6 +150,7 @@ public sealed unsafe class ChestChar
             {
                 if (ReferenceEquals(c.Asset, asset)) return c;
                 s_byState.Remove(state);
+                c.Retire();
             }
             if (Live >= MaxChests) { Interlocked.Increment(ref Capped); Leaf.LogRule("chest cap", Strings.Format("log.chest_cap", MaxChests)); return null; }
             nint h = LeafCore.leaf_chest_create();
@@ -141,20 +164,23 @@ public sealed unsafe class ChestChar
 
     public static void Drop(object state)
     {
-        if (s_byState.TryGetValue(state, out _)) lock (s_create) s_byState.Remove(state);
+        if (!s_byState.TryGetValue(state, out _)) return;
+        lock (s_create) if (s_byState.TryGetValue(state, out var c)) { s_byState.Remove(state); c.Retire(); }
     }
 
+    /// <summary>The spring's native counters (zeros once it is retired). Only its own step reads them (BookStep).</summary>
     public LeafChestCounters Counters()
     {
         var n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) };
-        if (LeafCore.leaf_chest_get_counters(_h.DangerousGetHandle(), &n) != LeafCore.Ok) n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) };
+        try { if (_h.IsClosed || LeafCore.leaf_chest_get_counters(_h, &n) != LeafCore.Ok) n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) }; }
+        catch (ObjectDisposedException) { n = new LeafChestCounters { Size = (uint)sizeof(LeafChestCounters) }; }
         return n;
     }
 
     /// <summary>One frame, after Meitou's pose (and the cloth): writes the two bones' skin matrices (and Previous on a first pose / snap).</summary>
     public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, bool ragdoll)
     {
-        if (Off) return;
+        if (Off || _h.IsClosed) return;
         var r = Rig;
         if (bones.Length <= Math.Max(r.Spine, Math.Max(r.L, r.R))) return;
         int rule = ragdoll ? Rule.Ragdoll : Rule.None;
@@ -166,7 +192,7 @@ public sealed unsafe class ChestChar
                 if (ragdoll) Leaf.LogRule("chest release", Strings.Get("log.chest_release"));
                 else Leaf.LogRule("chest release " + Rule.Name(rule), Strings.Format("state.chest_release", Rule.Name(rule)));
             }
-            LeafCore.leaf_chest_reset(_h.DangerousGetHandle());
+            LeafCore.leaf_chest_reset(_h);
             _stepped = false;
             return;
         }
@@ -185,7 +211,7 @@ public sealed unsafe class ChestChar
             if (!Matrix4x4.Decompose(world, out _, out var qWorld, out var pWorld)) return;
             if (!_haveOrigin || Vector3.Distance(pWorld, _origin) > Leaf.RebaseDistance)
             {
-                if (_haveOrigin) { Interlocked.Increment(ref Rebases); LeafCore.leaf_chest_reset(_h.DangerousGetHandle()); }
+                if (_haveOrigin) { Interlocked.Increment(ref Rebases); LeafCore.leaf_chest_reset(_h); }
                 _origin = new Vector3(MathF.Round(pWorld.X), MathF.Round(pWorld.Y), MathF.Round(pWorld.Z));
                 _haveOrigin = true;
             }
@@ -203,7 +229,8 @@ public sealed unsafe class ChestChar
             float* inn = stackalloc float[3] { r.In.X, r.In.Y, r.In.Z };
             var prm = ChestConfig.Params(ChestConfig.Preset);
             int rc;
-            fixed (float* off = _off) rc = LeafCore.leaf_chest_step(_h.DangerousGetHandle(), &prm, pW, rinv, up, inn, dt, off);
+            try { fixed (float* off = _off) rc = LeafCore.leaf_chest_step(_h, &prm, pW, rinv, up, inn, dt, off); }
+            catch (ObjectDisposedException) { Off = true; return; }   // retired while this frame ran
             _stepped = true;
             if (rc != LeafCore.Ok)
             {
@@ -211,6 +238,7 @@ public sealed unsafe class ChestChar
                 Leaf.Fault("chest", LeafCore.LastError());
                 return;
             }
+            BookStep();
         }
         else Interlocked.Increment(ref Held);   // paused: the last offset stays (never snaps to rest)
 

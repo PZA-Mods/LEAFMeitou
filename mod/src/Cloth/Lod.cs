@@ -265,7 +265,7 @@ public static unsafe class Lod
     {
         if (s_native is not { } h) return (Policy.C, Policy.BudgetCap, Policy.Ms);
         var n = new LeafLodCounters { Size = (uint)sizeof(LeafLodCounters) };
-        LeafCore.leaf_lod_get_counters(h.DangerousGetHandle(), &n);
+        LeafCore.leaf_lod_get_counters(h, &n);
         var c = new LodCounters { NoLeaf = n.NoLeaf, BadDist = n.BadDist, Offscreen = n.Offscreen, Held = n.Held, CapCount = n.CapCount, CapParticles = n.CapParticles,
             CapBudget = n.CapBudget, Overflow = n.Overflow, BudgetDown = n.BudgetDown, BudgetUp = n.BudgetUp };
         return (c, n.BudgetCap, n.Ms);
@@ -390,7 +390,7 @@ public static unsafe class Lod
             else Leaf.LogRule("lod refused", Strings.Format("lod.native_refused", LeafCore.LastError()));
         }
         var np = NativeParams();
-        if (s_native is { } lh) LeafCore.leaf_lod_budget_feed(lh.DangerousGetHandle(), &np, leafMs, (float)now, realDt);
+        if (s_native is { } lh) LeafCore.leaf_lod_budget_feed(lh, &np, leafMs, (float)now, realDt);
         else LodRules.BudgetFeed(Policy, Params, leafMs, (float)now, realDt);
         if (float.IsFinite(leafMs) && leafMs >= 0 && leafMs < 10000) { s_minSum += leafMs; s_minN++; if (leafMs > s_minPeak) s_minPeak = leafMs; }
         int n = Math.Min(wearers.Count, LodPolicy.MaxChars);
@@ -411,7 +411,7 @@ public static unsafe class Lod
                 nin[i] = new LeafLodChar { Size = (uint)sizeof(LeafLodChar), Id = input[i].Id, Dist = input[i].Dist, OnScreen = input[i].OnScreen ? 1 : 0,
                     PlayerSquad = input[i].PlayerSquad ? 1 : 0, HasLeaf = input[i].HasLeaf ? 1 : 0, Particles = input[i].Particles };
             fixed (LeafLodChar* pi = nin) fixed (int* pt = tiers)
-                decided = LeafCore.leaf_lod_decide(dh.DangerousGetHandle(), &np, pi, n, (float)now, pt) == LeafCore.Ok;
+                decided = LeafCore.leaf_lod_decide(dh, &np, pi, n, (float)now, pt) == LeafCore.Ok;
             if (!decided) { Leaf.LogRule("lod refused", Strings.Format("lod.native_refused", LeafCore.LastError())); s_native = null; }
         }
         if (!decided) LodRules.Decide(Policy, Params, input[..n], (float)now, tiers[..n]);

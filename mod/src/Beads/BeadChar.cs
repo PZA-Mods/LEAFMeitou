@@ -219,7 +219,7 @@ public sealed unsafe class BeadChar : IDisposable
 
         var prm = Params();
         var o = new LeafBeadsOut { Size = (uint)sizeof(LeafBeadsOut) };
-        int rc = LeafCore.leaf_beads_step(_h.DangerousGetHandle(), &prm, &f, &o);
+        int rc = LeafCore.leaf_beads_step(_h, &prm, &f, &o);
         if (rc != LeafCore.Ok) throw new InvalidOperationException("leaf_beads_step: " + LeafCore.LastError());
         if (o.Stepped != 0) Interlocked.Increment(ref Steps);
         if (o.FirstSnap != 0)
@@ -275,7 +275,7 @@ public sealed unsafe class BeadChar : IDisposable
                 for (int k = 0; k < o.NumCaps; k++)
                 {
                     float r, br, fb; int kind;
-                    if (LeafCore.leaf_beads_cap(_h.DangerousGetHandle(), k, a, b, &r, &kind, &br, &fb) != LeafCore.Ok) break;
+                    if (LeafCore.leaf_beads_cap(_h, k, a, b, &r, &kind, &br, &fb) != LeafCore.Ok) break;
                     if (info.Kind == BeadKind.Prayer && kind is not (CkLUpper or CkRUpper or CkLFore or CkRFore)) continue;   // the necklace collides with the arms only
                     float g = CapGap(pScene, new Vector3(a[0], a[1], a[2]), new Vector3(b[0], b[1], b[2]), r) - BeadRadius * wpm;
                     if (g < _minCapGap) _minCapGap = g;
@@ -361,7 +361,7 @@ public sealed unsafe class BeadChar : IDisposable
     public LeafBeadsCounters Counters()
     {
         var c = new LeafBeadsCounters { Size = (uint)sizeof(LeafBeadsCounters) };
-        LeafCore.leaf_beads_get_counters(_h.DangerousGetHandle(), &c);
+        LeafCore.leaf_beads_get_counters(_h, &c);
         return c;
     }
 

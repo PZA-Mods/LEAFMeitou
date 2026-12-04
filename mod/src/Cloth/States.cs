@@ -183,7 +183,7 @@ public static class AttachRules
         };
         var r = new LeafAttachOut { Size = (uint)sizeof(LeafAttachOut) };
         var pp = p;
-        int rc = LeafCore.leaf_attach_step(h.DangerousGetHandle(), &pp, &n, now, &r);
+        int rc = LeafCore.leaf_attach_step(h, &pp, &n, now, &r);
         o = new AttachOut
         {
             Action = r.Action, Rule = r.Rule, Lying = r.Lying != 0, CopiesAllowed = r.CopiesAllowed != 0, WorldWind = r.WorldWind != 0,
@@ -364,8 +364,7 @@ public static class States
             double ms = 0;
             foreach (var c in ClothTable.All())
             {
-                if (!Monitor.TryEnter(c.Lock)) continue;
-                try { ms += c.Counters().MsSum; } finally { Monitor.Exit(c.Lock); }
+                ms += Volatile.Read(ref c.MsSumSeen);   // 0.6.3: copied by the driver's own step; no native read from the render thread
             }
             float leafMs = s_prevHostT > 0 && ms >= s_prevMs ? (float)(ms - s_prevMs) : 0f;
             s_prevMs = ms;
