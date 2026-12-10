@@ -2538,7 +2538,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_bodyx_build(const leaf_bodyx_in* in, leaf_bodyx
                 for (int i = 0; i < in->verts; ++i)
                 {
                     if (!(g.score[i] > 0)) continue;
-                    const VW o = BlendGlute(vw[i], g.score[i], g.side[i], r, next, next + 1);
+                    const VW o = BlendGlute(vw[i], g.score[i], g.side[i], r, next, next + 1, in->glute == 2);   // 2: Extra Boing's plateau (2026-12-04)
                     leaf_bodyx_vw& d = outVw[i]; d.n = o.n;
                     for (int k = 0; k < 4; ++k) { d.bone[k] = k < o.n ? o.bone[k] : -1; d.w[k] = k < o.n ? o.w[k] : 0.0f; }
                     ++out->changed;

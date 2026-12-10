@@ -88,7 +88,7 @@ namespace leaf
               gustAmp(0.15f), gustHz(1.8f), maxAirSpeed(250.0f),
               linInertia(0.65f), angInertia(0.35f), centrifugal(0.35f),
               particleRadius(0.30f), maxStretch(1.08f), capFriction(0.35f), virtualParticles(true),
-              substeps(4), iterations(2), maxStep(1.0f / 240.0f), maxSubsteps(12), resetDistance(50.0f) {}
+              substeps(4), iterations(2), maxStep(1.0f / 240.0f), maxSubsteps(24), resetDistance(50.0f) {}   // 24: dt 0.1 at 1/240 (5x game speed keeps its small steps)
     };
 
     struct XpbdClothCounters

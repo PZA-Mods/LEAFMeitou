@@ -25,7 +25,14 @@ namespace PZA.LEAF.Meitou.Beads;
 public sealed unsafe class BeadChar : IDisposable
 {
     public const int MaxWearers = 64;
-    public static int Live, Steps, Hidden, Faults, Snaps, Rebases, LampMoves, Capped, NonFinite, FirstHides, FirstSnaps;
+    public static int Live, Steps, Hidden, Faults, Snaps, Rebases, LampMoves, Capped, NonFinite, FirstHides, FirstSnaps, Evicted;
+    /// <summary>When it was last drawn (GluteChar.Now ms): a full table takes the place of the one drawn longest ago (2026-12-06).</summary>
+    public long DrawnMs = GluteChar.Now();
+    int _counted = 1;   // 1 while it holds a place in Live (Dispose or the finalizer gives it back, once)
+    public bool Counted => Volatile.Read(ref _counted) == 1;
+    public bool Gone => Volatile.Read(ref _counted) == 0;
+    static readonly object s_reg = new();
+    static readonly List<BeadChar> s_all = new();   // the ones holding a place (a full table picks from these; never locks a wearer's table)
 
     public readonly BeadInfo Info;
     public readonly object Asset;
@@ -58,16 +65,23 @@ public sealed unsafe class BeadChar : IDisposable
         if (h == 0) throw new InvalidOperationException("leaf_beads_create: " + LeafCore.LastError());
         _h = new BeadsHandle(h);
         Interlocked.Increment(ref Live);
+        lock (s_reg) s_all.Add(this);
     }
-    ~BeadChar() => Interlocked.Decrement(ref Live);
-    public void Dispose() => _h.Dispose();
+    ~BeadChar() { if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live); }
+    /// <summary>Frees the strand now and its place (2026-12-06: Live went down only in the finalizer, so after 64 looks every new strand was
+    /// refused).</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _counted, 0) == 1) { Interlocked.Decrement(ref Live); lock (s_reg) s_all.Remove(this); }
+        _h.Dispose();
+    }
 
     // ---------------------------------------------------------------- the table (per CharState and segment)
     static readonly ConditionalWeakTable<object, Dictionary<int, BeadChar>> s_byState = new();
 
     public static IEnumerable<BeadChar> All()
     {
-        foreach (var kv in s_byState) lock (kv.Value) foreach (var b in kv.Value.Values) yield return b;
+        foreach (var kv in s_byState) lock (kv.Value) foreach (var b in kv.Value.Values) if (!b.Gone) yield return b;
     }
 
     public static BeadChar? For(object state, object asset, ExtRig ext, BeadSegment seg)
@@ -76,8 +90,18 @@ public sealed unsafe class BeadChar : IDisposable
         var d = s_byState.GetValue(state, _ => new Dictionary<int, BeadChar>());
         lock (d)
         {
-            if (d.TryGetValue(seg.Base, out var c) && ReferenceEquals(c.Asset, asset) && c.Info == info) return c;
+            if (d.TryGetValue(seg.Base, out var c) && ReferenceEquals(c.Asset, asset) && c.Info == info && !c.Gone) return c;
             if (c is not null) { d.Remove(seg.Base); c.Dispose(); }
+            if (Live >= MaxWearers)
+            {   // full (2026-12-06): the strand drawn longest ago (not for GluteChar.IdleMs) gives its place; its wearer makes a new one when drawn
+                BeadChar? victim = null;
+                lock (s_reg)
+                {
+                    int v = GluteChar.PickVictim(s_all.Select(b => b.DrawnMs).ToArray(), GluteChar.Now(), GluteChar.IdleMs);
+                    if (v >= 0) victim = s_all[v];
+                }
+                if (victim is not null) { victim.Off = true; victim.Dispose(); Interlocked.Increment(ref Evicted); }
+            }
             if (Live >= MaxWearers) { Interlocked.Increment(ref Capped); Leaf.LogRule("beads cap", Strings.Format("beads.cap", MaxWearers)); return null; }
             try { c = new BeadChar(info, asset, seg.Base, ext.Rig); }
             catch (Exception e) { Leaf.LogRule("beads refused", Strings.Format("beads.refused", BeadItems.Name(info.Kind), e.Message)); return null; }
@@ -95,6 +119,7 @@ public sealed unsafe class BeadChar : IDisposable
         var c = For(state, asset, ext, seg);
         if (c is null || c.Off) { Collapse(seg, bones, previous); return; }
         var gate = States.BeadGate(state);   // WP-B: the beads' own rules (AttachState + LOD, no auto-cloth copy rules), one rules step per character
+        if (gate.Action != ClothAction.Hide) c.DrawnMs = GluteChar.Now();   // shown this frame: it keeps its place (a hidden strand does not, 0.6.6)
         try { c.Step(state, gate, ext, seg, bones, previous, world); }
         catch (Exception e)
         {

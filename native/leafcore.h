@@ -954,7 +954,7 @@ typedef struct leaf_bodyx_in
     const char* const* names;     /* per bone */
     const float* bindPos;         /* 3 per bone, model space */
     const char* mesh;             /* the body mesh's file name (rigid shells: no tail) */
-    leaf_i32 glute, tail;         /* 1 = wanted */
+    leaf_i32 glute, tail;         /* 1 = wanted; glute 2 = wanted with the plateau blend ("Extra Boing", 2026-12-04; an older leafcore reads it as 1) */
     leaf_i32 firstExtra;          /* the handle of the first extra bone */
 } leaf_bodyx_in;
 #define LEAF_BODYX_TAIL_MAX 6

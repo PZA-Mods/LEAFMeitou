@@ -21,7 +21,8 @@ public static class HostPatches
         var lines = new List<string>();
         void Patch(Type t, string method, string? prefix, string? postfix)
         {
-            var target = AccessTools.Method(t, method);
+            // GameHost's own fills up to Meitou 0.26.3-nightly.20261205; the nightly .2 moved them to the character feed (host.Characters)
+            var target = t == GameAccess.GameHost && method.StartsWith("Fill", StringComparison.Ordinal) ? GameAccess.FindFill(method) : AccessTools.Method(t, method);
             if (target is null) { lines.Add($"MISSING {t.Name}.{method}"); return; }
             h.Patch(target, prefix is null ? null : new HarmonyMethod(AccessTools.Method(typeof(HostPatches), prefix)),
                 postfix is null ? null : new HarmonyMethod(AccessTools.Method(typeof(HostPatches), postfix)));
@@ -48,7 +49,7 @@ public static class HostPatches
             TitleWind.Update(TitleCameraForward(__instance));   // the title's 20 mph wind, screen-right (user 2026-11-17)
             TitleWind.Tick();   // the title 5 s line
             Interlocked.Increment(ref TitleFills);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); GluteConfig.Set(st.GluteSpring, st.AutoTails); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("title fill prefix", e); }
@@ -85,6 +86,8 @@ public static class HostPatches
     {
         try
         {
+            if (GameAccess.HostOf(__instance) is not { } hostObj) return;   // the fill's owner: the host (old layout) or the character feed that holds it
+            __instance = hostObj;
             s_host = __instance;
             if (GameAccess.HostSession(__instance) is WorldSession session)
             {
@@ -99,11 +102,12 @@ public static class HostPatches
                     Leaf.LogRule("phase reset", Strings.Get("log.phase_reset"));
                 }
                 ClothClock.Update(session);
+                SpeedCut.Update(ClothClock.Speed, ClothClock.Paused);   // physics while sped up (once a frame, before the pose workers)
                 States.HostTick(__instance, session);   // WP-B: the state rules' once-a-frame host work
                 Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
             }
             if (!s_registered && GameAccess.HostDevConsoleHost(__instance) is { } dch && GameAccess.ConsoleHostRegistered(dch)) Register(dch);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset); GluteConfig.Set(st.GluteSpring, st.AutoTails); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("draw-list fill prefix", e); }

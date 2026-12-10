@@ -15,8 +15,67 @@ namespace PZA.LEAF.Meitou.Cloth;
 
 public static unsafe class LeafApi
 {
-    /// <summary>The contract version (1: SailSway; 2: CapeSolver A/B toggle).</summary>
-    public const int Version = 2;
+    /// <summary>The contract version (1: SailSway; 2: CapeSolver A/B toggle; 3: ropes and chains, RopeTie / RopeToPoint / RopeCut / RopeAuto; every rope call is thread-safe, any thread).</summary>
+    public const int Version = 3;
+
+    // ---------------------------------------------------------------- 3: ropes (2026-12-04; docs/ropes.md section 6)
+    /// <summary>Ropes are drawn here (Meitou 0.25.0+ with its moving meshes, and LEAF on).</summary>
+    public static bool RopesAvailable => Leaf.On && Ropes.RopeGame.On;
+
+    /// <summary>
+    /// Ties a rope (<paramref name="kind"/> 0) or chain (1) of <paramref name="length"/> world units (10 a metre) between bone
+    /// <paramref name="boneA"/> of <paramref name="a"/> and bone <paramref name="boneB"/> of <paramref name="b"/> (Ogre bone names, e.g.
+    /// "Bip01 R Hand"; "" for the middle of the two hands). Kept under <paramref name="owner"/> + <paramref name="key"/> (the same pair replaces it)
+    /// until <see cref="RopeCut"/>, drawn while both characters are in the world. Display only. False when refused (ropes off, junk, 64 held).
+    /// </summary>
+    public static bool RopeTie(string owner, string key, CharacterId a, string boneA, CharacterId b, string boneB, float length, int kind)
+    {
+        try
+        {
+            if (!RopesAvailable || a.IsNone || b.IsNone || kind is < 0 or > 1) return false;
+            return Ropes.RopeGame.Tie(owner, key, End(a, boneA), End(b, boneB), (Ropes.RopeKind)kind, length);
+        }
+        catch (Exception e) { Leaf.Exception("LeafApi.RopeTie", e); return false; }
+    }
+
+    /// <summary>The same with the far end fixed at world point <paramref name="point"/> (a post, a cage bar, a ring in a wall).</summary>
+    public static bool RopeToPoint(string owner, string key, CharacterId a, string boneA, Vector3 point, float length, int kind)
+    {
+        try
+        {
+            if (!RopesAvailable || a.IsNone || kind is < 0 or > 1 || !float.IsFinite(point.X + point.Y + point.Z)) return false;
+            return Ropes.RopeGame.Tie(owner, key, End(a, boneA), Ropes.RopeEnd.At(point), (Ropes.RopeKind)kind, length);
+        }
+        catch (Exception e) { Leaf.Exception("LeafApi.RopeToPoint", e); return false; }
+    }
+
+    /// <summary>Cuts one rope of <paramref name="owner"/> (a null or empty key: every rope it holds). The number cut.</summary>
+    public static int RopeCut(string owner, string? key)
+    {
+        try { return string.IsNullOrEmpty(key) ? Ropes.RopeGame.CutAll(owner) : Ropes.RopeGame.Cut(owner, key) ? 1 : 0; }
+        catch (Exception e) { Leaf.Exception("LeafApi.RopeCut", e); return 0; }
+    }
+
+    /// <summary>
+    /// Switches <paramref name="who"/>'s automatic ropes (wrists, gang, lead, carry, stake) off (<paramref name="on"/> false) or back on for
+    /// <paramref name="owner"/>; they stay off while any owner has them off. For a rope that burns through or is cut in the story. False when refused.
+    /// </summary>
+    public static bool RopeAuto(string owner, CharacterId who, bool on)
+    {
+        try
+        {
+            if (!RopesAvailable || who.IsNone || string.IsNullOrWhiteSpace(owner)) return false;
+            Ropes.RopeGame.Auto(owner, Game.GameAccess.IdNumber(who.Slot, unchecked((uint)who.Generation)), on);
+            return true;
+        }
+        catch (Exception e) { Leaf.Exception("LeafApi.RopeAuto", e); return false; }
+    }
+
+    static Ropes.RopeEnd End(CharacterId c, string? bone)
+    {
+        long id = Game.GameAccess.IdNumber(c.Slot, unchecked((uint)c.Generation));
+        return string.IsNullOrWhiteSpace(bone) ? Ropes.RopeEnd.On(id, Ropes.RopeBone.HandsMid) : Ropes.RopeEnd.OnBone(id, bone);
+    }
 
     /// <summary>Current hand-rigged cape solver: 0 = Legacy (GridCloth), 1 = XPBD (XpbdCloth).</summary>
     public static int GetCapeSolver() => CapeChar.Solver;

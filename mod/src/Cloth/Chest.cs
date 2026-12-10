@@ -32,26 +32,34 @@ public static class ChestConfig
 
     static volatile bool s_on = true;
     static volatile string s_preset = Soft;
+    static float s_sideGain = 0.60f, s_tiltShare = 0.55f, s_inGain = 0.35f;
     public static bool On => s_on;
     public static string Preset => s_preset;
+    public static float SideGain => Volatile.Read(ref s_sideGain);
+    public static float TiltShare => Volatile.Read(ref s_tiltShare);
+    public static float InGain => Volatile.Read(ref s_inGain);
 
     /// <summary>Copied from the Settings page once a frame on the render thread (HostPatches), read by the pose workers.</summary>
-    public static void Set(bool on, string? preset)
+    public static void Set(bool on, string? preset, float sideGain = 0.60f, float tiltShare = 0.55f, float inGain = 0.35f)
     {
         s_on = on;
         s_preset = preset is Firm or Soft or Loose ? preset : Soft;
+        Volatile.Write(ref s_sideGain, float.IsFinite(sideGain) ? Math.Clamp(sideGain, 0f, 1.5f) : 0.60f);
+        Volatile.Write(ref s_tiltShare, float.IsFinite(tiltShare) ? Math.Clamp(tiltShare, 0f, 1.0f) : 0.55f);
+        Volatile.Write(ref s_inGain, float.IsFinite(inGain) ? Math.Clamp(inGain, 0f, 1.0f) : 0.35f);
     }
 
     public static LeafChestParams Params(string preset)
     {
         // LEAF 05df3ea (2026-11-16): the springs sit off the running rhythm (the old ones resonated with a 2.3-3 Hz body bob and rode their
         // soft limits half the time: "rigid, weird"); the in-limit is 0.15 (1.5 cm), was a fixed 0.04. Values = LeafWindow.cpp's Packs tab.
-        var p = new LeafChestParams { Size = (uint)Unsafe.SizeOf<LeafChestParams>(), Gain = 1f, MaxIn = 0.15f, SideGain = 0.15f, InGain = 0.20f };
+        // 0.6.15: SideGain / InGain are now live settings (defaults 0.60 / 0.35) because ChestChar tilts around the pivot instead of sliding.
+        var p = new LeafChestParams { Size = (uint)Unsafe.SizeOf<LeafChestParams>(), Gain = 1f, MaxIn = 0.15f, SideGain = SideGain, InGain = InGain };
         (p.Hz, p.Damp, p.MaxUp, p.MaxSide) = preset switch
         {
-            Firm => (4.5f, 0.40f, 0.35f, 0.20f),
-            Loose => (2.4f, 0.23f, 0.70f, 0.30f),   // "Loose+" (LEAF fdcf0b8, user: "ever so slightly turned up"): +19% run bounce, <= 66% of the limit
-            _ => (3.4f, 0.32f, 0.50f, 0.25f),   // Soft, the default (= ChestJiggle Params() defaults)
+            Firm => (4.5f, 0.40f, 0.35f, 0.22f),
+            Loose => (2.4f, 0.23f, 0.70f, 0.35f),   // "Loose+" (LEAF fdcf0b8, user: "ever so slightly turned up"): +19% run bounce, <= 66% of the limit
+            _ => (3.4f, 0.32f, 0.50f, 0.28f),   // Soft, the default (= ChestJiggle Params() defaults)
         };
         return p;
     }
@@ -63,7 +71,9 @@ public sealed class ChestRig
     public required int L, R, Spine;
     public required Quaternion SpineBind;        // Spine2's bind rotation in model space
     public required Vector3 BindL, BindR;        // the bones' bind positions in model space (what their skin matrices move)
-    public required Vector3 Up, In;              // Spine2-local axes: up the body at bind, into the ribcage
+    public required Vector3 Up, In, SideL;       // Spine2-local axes: up the body at bind, into the ribcage, right -> left
+    public required Vector3 SideBind, UpBind, FwdBind;   // the same orthonormal basis in bind/model space (for pivot rotation)
+    public required float Handed;                // +1 if (SideBind x UpBind) . FwdBind >= 0, else -1 (mirrored rigs)
 
     static readonly ConditionalWeakTable<SkeletonRig, StrongBox<ChestRig?>> s_byRig = new();
     public static int NoChestRigs;
@@ -85,7 +95,16 @@ public sealed class ChestRig
         var inn = -(initL + initR) * 0.5f;
         inn -= up * Vector3.Dot(inn, up);
         inn = inn.LengthSquared() > 1e-8f ? Vector3.Normalize(inn) : Vector3.UnitZ;
-        var cr = new ChestRig { L = hl, R = hr, Spine = hs, SpineBind = bind, BindL = rig.BindPosition[hl], BindR = rig.BindPosition[hr], Up = up, In = inn };
+        var sideL = initL - initR;
+        sideL -= up * Vector3.Dot(sideL, up);
+        sideL -= inn * Vector3.Dot(sideL, inn);
+        sideL = sideL.LengthSquared() > 1e-8f ? Vector3.Normalize(sideL) : Vector3.Normalize(Vector3.Cross(up, -inn));
+        var sideBind = Vector3.Normalize(Vector3.Transform(sideL, bind));
+        var upBind = Vector3.Normalize(Vector3.Transform(up, bind));
+        var fwdBind = Vector3.Normalize(Vector3.Transform(-inn, bind));
+        float handed = Vector3.Dot(Vector3.Cross(sideBind, upBind), fwdBind) >= 0 ? 1f : -1f;
+        var cr = new ChestRig { L = hl, R = hr, Spine = hs, SpineBind = bind, BindL = rig.BindPosition[hl], BindR = rig.BindPosition[hr],
+            Up = up, In = inn, SideL = sideL, SideBind = sideBind, UpBind = upBind, FwdBind = fwdBind, Handed = handed };
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         Leaf.LogRule("chest rig", Strings.Format("log.chest_rig", rig.BoneCount, hl, hr, hs,
             $"{up.X.ToString("0.00", inv)} {up.Y.ToString("0.00", inv)} {up.Z.ToString("0.00", inv)}",
@@ -99,6 +118,11 @@ public sealed unsafe class ChestChar
 {
     public const int MaxChests = 64;
     public static int Live, Releases, Faults, Writes, Held, NonFinite, Rebases, Capped;
+    public static int Evicted;
+    long _drawnMs;
+    int _counted = 1;   // 1 while it holds a place in Live (Retire or the finalizer gives it back, once; 2026-12-06, as GluteChar)
+    /// <summary>Its place in the table: true while it holds one (for the checks).</summary>
+    public bool Counted => Volatile.Read(ref _counted) == 1;
 
     readonly ChestHandle _h;
     public readonly ChestRig Rig;
@@ -110,8 +134,8 @@ public sealed unsafe class ChestChar
     Vector3 _origin;
     readonly float[] _off = new float[6];
 
-    ChestChar(ChestRig rig, object asset, object state, nint h) { Rig = rig; Asset = asset; _state = state; _h = new ChestHandle(h); Book = Report.Chest.Open("chest " + s_serial++); Interlocked.Increment(ref Live); }
-    ~ChestChar() { Interlocked.Decrement(ref Live); Report.Chest.Retire(Book); }
+    ChestChar(ChestRig rig, object asset, object state, nint h) { Rig = rig; Asset = asset; _state = state; _h = new ChestHandle(h); Book = Report.Chest.Open("chest " + s_serial++); _drawnMs = GluteChar.Now(); Interlocked.Increment(ref Live); }
+    ~ChestChar() { if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live); Report.Chest.Retire(Book); }
     static int s_serial;
     /// <summary>Its book in the chest ledger (0.6.3: counters in managed memory, written by its own step).</summary>
     public readonly CounterLedger.Entry Book;
@@ -123,6 +147,8 @@ public sealed unsafe class ChestChar
     {
         if (Book.IsRetired) return;
         Off = true;
+        // 2026-12-06: Live went down only in the finalizer (the glute spring's bug: after 64 looks every new spring refused)
+        if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live);
         Report.Chest.Retire(Book);
         _h.Dispose();
     }
@@ -152,7 +178,13 @@ public sealed unsafe class ChestChar
                 s_byState.Remove(state);
                 c.Retire();
             }
-            if (Live >= MaxChests) { Interlocked.Increment(ref Capped); Leaf.LogRule("chest cap", Strings.Format("log.chest_cap", MaxChests)); return null; }
+            if (Live >= MaxChests)
+            {   // full: the spring drawn longest ago (not drawn for GluteChar.IdleMs) gives its place, so characters on screen always get one
+                var list = All().ToList();
+                int v = GluteChar.PickVictim(list.Select(x => x._drawnMs).ToArray(), GluteChar.Now(), GluteChar.IdleMs);
+                if (v >= 0) { var old = list[v]; s_byState.Remove(old._state); old.Retire(); Interlocked.Increment(ref Evicted); Leaf.LogRule("chest evict", Strings.Format("log.chest_evict", MaxChests)); }
+                if (Live >= MaxChests) { Interlocked.Increment(ref Capped); Leaf.LogRule("chest cap", Strings.Format("log.chest_cap", MaxChests)); return null; }
+            }
             nint h = LeafCore.leaf_chest_create();
             if (h == 0) { Leaf.LogRule("chest refused", Strings.Format("log.chest_refused", LeafCore.LastError())); return null; }
             c = new ChestChar(rig, asset, state, h);
@@ -196,6 +228,7 @@ public sealed unsafe class ChestChar
             _stepped = false;
             return;
         }
+        _drawnMs = GluteChar.Now();   // stepping this frame (not when released: hidden NPCs filled the table, 0.6.6): it keeps its place
         _ragdolled = false;
 
         // snap / first pose: Meitou copied Bones into Previous before this postfix (bitwise equal on the spine and the bones)
@@ -242,18 +275,48 @@ public sealed unsafe class ChestChar
         }
         else Interlocked.Increment(ref Held);   // paused: the last offset stays (never snaps to rest)
 
-        // Spine2-local offset -> model: Spine2's derived rotation x (offset x Spine2's scale)
-        if (!Matrix4x4.Decompose(bones[r.Spine], out var sSkin, out var qS, out _)) return;
-        var qDer = Quaternion.Normalize(qS * r.SpineBind);
-        float sc = sSkin.Y;
-        var dl = Vector3.Transform(new Vector3(_off[0], _off[1], _off[2]) * sc, qDer);
-        var dr = Vector3.Transform(new Vector3(_off[3], _off[4], _off[5]) * sc, qDer);
-        if (!float.IsFinite(dl.X + dl.Y + dl.Z + dr.X + dr.Y + dr.Z)) { Interlocked.Increment(ref NonFinite); return; }
-        bones[r.L].Translation += dl;
-        bones[r.R].Translation += dr;
-        if (snap) { previous[r.L] = bones[r.L]; previous[r.R] = bones[r.R]; }
+        // 0.6.15: split Spine2-local offset into pivot tilt rotation around BindL / BindR + linear shift, with tighter inward clamp
+        // toward the sternum so higher SideGain gives natural lateral sway on turns instead of sliding as a block or colliding inward.
+        float tilt = ChestConfig.TiltShare;
+        var dml = Delta(r, new Vector3(_off[0], _off[1], _off[2]), isLeft: true, tilt);
+        var dmr = Delta(r, new Vector3(_off[3], _off[4], _off[5]), isLeft: false, tilt);
+        var ml = dml * bones[r.L];
+        var mr = dmr * bones[r.R];
+        if (!FiniteMat(ml) || !FiniteMat(mr)) { Interlocked.Increment(ref NonFinite); return; }
+        bones[r.L] = ml;
+        bones[r.R] = mr;
+        if (snap) { previous[r.L] = ml; previous[r.R] = mr; }
         Interlocked.Increment(ref Writes);
     }
+
+    const float PivotLever = 0.55f;   // 5.5 cm lever from bone pivot to tip (for converting offset to tilt angle)
+    const float InwardScale = 0.45f;  // tighter motion toward the midline so L / R never collide across the sternum
+
+    /// <summary>Bind-space delta matrix for one breast bone (pure, tested by fuzz): pivot rotation + linear shift around BindL / BindR.
+    /// Zero offset returns Matrix4x4.Identity bit for bit; tilt = 0 is pure translation.</summary>
+    public static Matrix4x4 Delta(ChestRig r, Vector3 offLocal, bool isLeft, float tiltShare)
+    {
+        if (!float.IsFinite(offLocal.X + offLocal.Y + offLocal.Z) || offLocal.LengthSquared() < 1e-12f) return Matrix4x4.Identity;
+        float u = Vector3.Dot(offLocal, r.Up);
+        float inAmt = Vector3.Dot(offLocal, r.In);
+        float lat = Vector3.Dot(offLocal, r.SideL);
+        // asymmetric midline clamp: moving toward the sternum is damped relative to outward swing
+        if ((isLeft && lat < 0) || (!isLeft && lat > 0)) lat *= InwardScale;
+        float rotShare = float.IsFinite(tiltShare) ? Math.Clamp(tiltShare, 0f, 0.85f) : 0f;
+        float linShare = 1f - rotShare;
+        var pivot = isLeft ? r.BindL : r.BindR;
+        var shift = r.SideBind * (lat * linShare) + r.UpBind * (u * linShare) + r.FwdBind * (-inAmt);
+        if (rotShare < 1e-4f) return Matrix4x4.CreateTranslation(shift);
+        float pitch = Math.Clamp(-r.Handed * (u * rotShare / PivotLever), -0.40f, 0.40f);
+        float yaw = Math.Clamp(r.Handed * (lat * rotShare / PivotLever), -0.35f, 0.35f);
+        return Matrix4x4.CreateTranslation(-pivot)
+             * Matrix4x4.CreateFromAxisAngle(r.SideBind, pitch)
+             * Matrix4x4.CreateFromAxisAngle(r.UpBind, yaw)
+             * Matrix4x4.CreateTranslation(pivot + shift);
+    }
+
+    static bool FiniteMat(in Matrix4x4 m) =>
+        float.IsFinite(m.M11 + m.M12 + m.M13 + m.M21 + m.M22 + m.M23 + m.M31 + m.M32 + m.M33 + m.M41 + m.M42 + m.M43);
 
     /// <summary>The last offsets (Spine2-local, model units), for the check and the 5 s line.</summary>
     public (Vector3 L, Vector3 R) LastOffsets => (new Vector3(_off[0], _off[1], _off[2]), new Vector3(_off[3], _off[4], _off[5]));

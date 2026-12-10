@@ -149,6 +149,7 @@ public static unsafe class LeafLive
                 Leaf.Log(Strings.Format("log.stop_motion", stop ? "Stop-motion" : byDist ? "Stepped with distance" : "Smooth", Lod.StopMotionFps, why));
             }
             Lod.SetCap(s.UncapSimulated, s.MaxSimulatedChars);
+            SpeedCut.Set(s.PhysicsWhenSpedUp);
             int solver = Cloth.CapeChar.SolverOf(s.CapeSolver);
             if (Cloth.CapeChar.Solver != solver)
             {

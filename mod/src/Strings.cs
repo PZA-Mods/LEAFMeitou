@@ -27,10 +27,21 @@ public static partial class Strings
         public const string ChestSpringHint = "A soft spring on the chest of female characters (body and fitted armour).";
         public const string ChestPresetLabel = "Chest preset";
         public const string ChestPresetHint = "Firm, Soft or Loose. Changes apply at once.";
+        public const string ChestTuneGroup = "Chest tuning";
+        public const string ChestSideLabel = "Sideways sway";
+        public const string ChestSideHint = "How much turns and sideways movement sway the chest (0 = vertical only, 0.60 = default). Applies live.";
+        public const string ChestTiltLabel = "Tilt vs. slide";
+        public const string ChestTiltHint = "Share of chest motion applied as pivot tilt rotation instead of linear shift (0 = slide only, 0.55 = default). Applies live.";
+        public const string ChestInLabel = "Front/back depth";
+        public const string ChestInHint = "How much forward/back acceleration moves the chest (0 = none, 0.35 = default). Applies live.";
         public const string BackpackTasselsLabel = "Backpack tassels";
         public const string BackpackTasselsHint = "The strap tassels of backpacks swing as cloth. Takes effect when a pack is put on again.";
         public const string HeadTailsLabel = "Head tails (hachigane, bandana, turban)";
         public const string HeadTailsHint = "The free-hanging tails of hat-slot items swing; the band stays put. Heavy headwear never moves.";
+        public const string RopesLabel = "Ropes and chains";
+        public const string RopesHint = "Shackled wrists, chain gangs, a slaver's lead, a carried captive's tied hands and prisoners tied to a pole, as physics chains and ropes. Needs Meitou 0.25 or newer.";
+        public const string MaxRopesLabel = "Most ropes drawn";
+        public const string MaxRopesHint = "How many ropes and chains are drawn at once, the nearest to the camera first (4 to 48).";
         public const string ClothOverPacksLabel = "Cloth over packs";
         public const string ClothOverPacksHint = "Coats, capes and cloaks ride over a worn backpack instead of sinking into it. On by default.";
         public const string ClothOverWeaponsLabel = "Cloth over weapons";
@@ -53,10 +64,23 @@ public static partial class Strings
         public const string ClothOnHint = "Your characters: cloth moves on your own squad only (the lightest). Everyone nearby: NPCs too, up to the configured character cap nearest the camera at a time, your squad first.";
         public const string MaxSimulatedLabel = "Max simulated characters";
         public const string MaxSimulatedHint = "How many characters nearest the camera get LEAF cloth simulated at once (1 to 64, default 6). Ignored when Uncap simulated cloth is on.";
+        public const string SpedUpLabel = "Physics when sped up";
+        public const string SpedUpHint = "While the game runs faster, LEAF can stop all its physics (cloth, capes, beads, hair, chest, glutes, tails, ropes, weapon sashes) to save the cost: clothes rest on Kenshi's own look and move again at normal speed. Off above 1x: off at any speed faster than normal. Off above 1.5x (default): off at 2x, 3x and 5x. Off above 2x: off at 3x and 5x. Keep on: always moving.";
         public const string UncapSimulatedLabel = "Uncap simulated cloth";
         public const string UncapSimulatedHint = "Remove the limit on how many characters are simulated at once (off by default). Can be heavy in large towns or battles.";
         public const string GluteLabel = "Glute spring";
-        public const string GluteHint = "The buttocks get a gentle spring, the way the chest does. Off by default. Applies after re-equipping or loading. Snug clothes over the hips follow it; plate stays rigid.";
+        public const string HairLabel = "Hair physics";
+        public const string HairHint = "Long hair, pony tails and braids swing from the head and rest against the head, neck and shoulders; short cuts stay as they are. On (Natural) by default. Applies after re-equipping or loading.";
+        public const string HairBeardsLabel = "Beards sway";
+        public const string HairBeardsHint = "With hair physics on, beards get a short sway too.";
+        public const string HairTuneGroup = "Hair tuning";
+        public const string HairCohesionLabel = "Strand cohesion";
+        public const string HairCohesionHint = "How strongly neighboring hair strands move together (0 = fully independent, 0.35 = default, 1 = moves as one sheet). Applies live.";
+        public const string HairBangsLabel = "Front bangs motion";
+        public const string HairBangsHint = "How loose front bangs are compared to the rest of the hair (0 = stiff/pinned, 0.50 = default, 1 = same as back). Applies live.";
+        public const string HairDragLabel = "Hair damping";
+        public const string HairDragHint = "Air-drag multiplier for hair (1.0 = default; higher settles faster and stays tamer, lower feels floatier). Applies live.";
+        public const string GluteHint = "The buttocks get a gentle spring, the way the chest does. Off by default. Bouncy: livelier than Loose, still natural. Extra Boing: a much bouncier, more cartoonish wobble. Applies after re-equipping or loading. Snug clothes over the hips follow it; plate stays rigid.";
         public const string AutoTailsLabel = "Auto-tails";
         public const string AutoTailsHint = "Race bodies with a rigid tail get bones for it, so the tail swings. Off by default. Applies after re-equipping or loading.";
         public const string PackSwayLabel = "Pack sway";
@@ -96,19 +120,34 @@ public static partial class Strings
         ["setting.backpacktassels.hint"] = En.BackpackTasselsHint,
         ["setting.headtails.label"] = En.HeadTailsLabel,
         ["setting.headtails.hint"] = En.HeadTailsHint,
+        ["setting.ropes.label"] = En.RopesLabel,
+        ["setting.ropes.hint"] = En.RopesHint,
+        ["setting.max_ropes.label"] = En.MaxRopesLabel,
+        ["setting.max_ropes.hint"] = En.MaxRopesHint,
         ["setting.max_simulated.label"] = En.MaxSimulatedLabel,
         ["setting.max_simulated.hint"] = En.MaxSimulatedHint,
+        ["setting.sped_up.label"] = En.SpedUpLabel,
+        ["setting.sped_up.hint"] = En.SpedUpHint,
         ["setting.uncap_simulated.label"] = En.UncapSimulatedLabel,
         ["setting.uncap_simulated.hint"] = En.UncapSimulatedHint,
         ["log.sim_cap"] = "LEAF simulation cap: {0}",
         ["log.chest_rig"] = "LEAF chest: rig with {0} bones: L Boob {1}, R Boob {2} under Bip01 Spine2 {3}; up axis {4}, in axis {5} (Spine2 space)",
         ["log.chest_running"] = "LEAF chest spring running on a character (preset {0})",
-        ["log.chest_cap"] = "LEAF chest spring cap {0} reached: further characters keep a still chest",
+        ["log.chest_cap"] = "LEAF chest spring cap {0} reached, every spring drawn in the last 2 s: further characters keep a still chest",
+        ["log.chest_evict"] = "LEAF chest spring table full ({0}): the one drawn longest ago gives its place (further ones counted in the 5 s line)",
         ["log.chest_refused"] = "LEAF chest spring refused by leafcore: {0}",
         ["log.chest_release"] = "LEAF chest spring released: ragdolled (the bones follow Meitou's own pose until the body stands)",
         ["log.leafjson_pin_bad"] = "LEAF leaf.json {0}: \"pin\" / \"wrap\": {1}",
-        ["log.glute_five"] = "LEAF glute 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10} anomalies={11}; a look gets its glutes when it is rigged (re-equip or load after switching on)",
-        ["log.chest_five"] = "LEAF chest 5s: running={0} steps={1} offset max={2} mean={3} caps up={4} side={5} in={6} resets={7} held(paused)={8} released={9} no-chest-rigs={10} faults={11} non-finite={12} capped={13} preset={14} {15} anomalies={16}",
+        ["log.glute_five"] = "LEAF glute 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10} anomalies={11} table full: gave place={12} refused={13}; a look gets its glutes when it is rigged (re-equip or load after switching on)",
+        ["log.chest_five"] = "LEAF chest 5s: running={0} steps={1} offset max={2} mean={3} caps up={4} side={5} in={6} resets={7} held(paused)={8} released={9} no-chest-rigs={10} faults={11} non-finite={12} capped={13} preset={14} {15} anomalies={16} gave place={17}",
+        ["log.sash_spec"] = "LEAF rig: weapon sash on '{0}': {1}, {2} bones, {3} links; follows the weapon's parts {4}; hang {5}",
+        ["log.sash_refused"] = "LEAF weapon sash on '{0}': none ({1})",
+        ["log.sash_inject"] = "LEAF weapon sash on '{0}': {1} drawn as a skinned part ({2} bones from handle {3}); material {4}",
+        ["log.sash_running"] = "LEAF weapon sash running on '{0}': {1} links, hang {2}",
+        ["log.sash_on"] = "LEAF weapon sash on '{0}' follows {1}",
+        ["log.sash_off"] = "LEAF weapon sash on '{0}': folded away ({1})",
+        ["log.sash_five"] = "LEAF sash 5s: wielders={0} steps={1} (+{2}) shown={3} folded={4} chain steps={5} resets={6} capped={7} refused={8} faults={9} rigid={10}",
+        ["log.leafjson_sash_bad"] = "LEAF leaf.json {0}: an \"attach_rig\" (weapon sash) item dropped: {1}",
         ["log.loaded"] = "LEAF for Meitou {0} loaded (P1: cloth bones driven by leafcore). Watching for {1}.",
         ["log.p1_on"] = "LEAF on: {0} Harmony patch(es), garments: {1}; tuning and rig params from {2}; cloth clock = shown game time (0 while paused); wind 0 (W6); Liveliness from the Settings page (LeafLive)",
         ["log.patch"] = "  {0}",
@@ -128,7 +167,7 @@ public static partial class Strings
         ["log.lrec_written"] = "LEAF {0}: .lrec written: {1} ({2})",
         ["log.lrec_failed"] = "LEAF {0}: .lrec not written: {1}",
         ["log.console"] = "LEAF: console command '{0}' registered",
-        ["log.five"] = "LEAF 5s: wearers={0} drivers={1} steps={2} (+{3}) paused={4} (+{5}) held={6} (+{7}) pushes={8} tether={9} lift={10} non-finite={11} resets={12} refused={13} dt-clamps={14} faults={15} off={16} bad-body={17} non-finite-out={18} ms/step={19} max={20} reposes(+{21}) shape-pads={22} short-shape-hits={23} portrait-pads={24} game={25} speed={26} recorded={27} guard-trips={28} exceptions={29} anomalies={31} LEAF {30}",
+        ["log.five"] = "LEAF 5s: wearers={0} drivers={1} steps={2} (+{3}) paused={4} (+{5}) held={6} (+{7}) pushes={8} tether={9} lift={10} non-finite={11} resets={12} refused={13} dt-clamps={14} faults={15} off={16} bad-body={17} non-finite-out={18} ms/step={19} max={20} reposes(+{21}) shape-pads={22} short-shape-hits={23} portrait-pads={24} game={25} speed={26} recorded={27} guard-trips={28} exceptions={29} anomalies={31} other-mod-meshes={32} LEAF {30}",
         ["log.palette"] = "LEAF palette: {0} count={1} cloth[{2}] world={3} finite={4}; {5}",
         ["debug.dump"] = "LEAF: write cloth recordings (.lrec)",
         ["dump.need_path"] = "leaf-dump needs an absolute path",

@@ -42,7 +42,8 @@ public static class Report
         long d = steps - s_chestSteps; s_chestSteps = steps;
         Leaf.Log(Strings.Format("log.chest_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
             (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), up, side, inn, resets, ChestChar.Held, ChestChar.Releases, ChestRig.NoChestRigs,
-            ChestChar.Faults, ChestChar.NonFinite, ChestChar.Capped, ChestConfig.Preset, ChestConfig.On ? "on" : "OFF (setting)", Chest.Anomalies));
+            ChestChar.Faults, ChestChar.NonFinite, ChestChar.Capped, ChestConfig.Preset, ChestConfig.On ? "on" : "OFF (setting)", Chest.Anomalies,
+            ChestChar.Evicted));
     }
 
     static long s_gluteSteps;
@@ -60,7 +61,20 @@ public static class Report
         long d = steps - s_gluteSteps; s_gluteSteps = steps;
         Leaf.Log(Strings.Format("log.glute_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
             (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), capped, GluteChar.Held, GluteChar.Releases, GluteChar.Faults, GluteChar.NonFinite,
-            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)", Glute.Anomalies));
+            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)", Glute.Anomalies, GluteChar.Evicted, GluteChar.Refused));
+    }
+
+    static long s_sashSteps;
+
+    /// <summary>The weapon sash's 5 s line (2026-11-30): wielders, steps, how often the sash followed a shown weapon part or was folded away.</summary>
+    static void SashLine()
+    {
+        var all = SashChar.All().ToList();
+        if (all.Count == 0 && WeaponSash.Refused == 0) return;
+        long cs = 0, cr = 0, cc = 0;
+        foreach (var c in all) { var n = c.Counters(); cs += n.Steps; cr += n.Resets; cc += n.Capped; }
+        long steps = SashChar.Steps, d = steps - s_sashSteps; s_sashSteps = steps;
+        Leaf.Log(Strings.Format("log.sash_five", all.Count, steps, d, SashChar.Shown, SashChar.Folded, cs, cr, cc, WeaponSash.Refused, SashChar.Faults, SashChar.Rigid));
     }
 
     public static void Tick()
@@ -70,6 +84,7 @@ public static class Report
         s_next = now + Seconds;
         ChestLine();
         GluteLine();
+        SashLine();
         var all = ClothTable.All().ToList();
         if (all.Count == 0 && RigPatches.ExtBuilds == 0) return;   // silent until a LEAF look exists
 
@@ -103,7 +118,7 @@ public static class Report
             refused, dtClamps, faults, off, badBody, nonFiniteOut, steps > 0 ? (msSum / Math.Max(1, steps)).ToString("0.000", Inv) : "-",
             msMax.ToString("0.000", Inv), dRep, RigPatches.PadHits, RigPatches.ShortShapeHits, RigPatches.PortraitPads,
             ClothClock.Paused ? "paused" : "running", ClothClock.Speed.ToString("0.##", Inv), recorded, Leaf.GuardTrips, Leaf.Exceptions, Leaf.On ? "on" : "OFF " + Leaf.OffWhy,
-            Cloth.Anomalies));
+            Cloth.Anomalies, ClothDecide.GeneratedSeen));
 
         // palette sanity on the first driven wearer: its cloth bone nb's translation, all finite
         var first = all.FirstOrDefault(c => !c.Off);

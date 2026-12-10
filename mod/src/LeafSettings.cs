@@ -29,6 +29,11 @@ public sealed class LeafSettings
     [Setting(Strings.En.UncapSimulatedLabel, Hint = Strings.En.UncapSimulatedHint)]
     public bool UncapSimulated { get; set; } = false;
 
+    /// <summary>Physics while the game is sped up (2026-12-07, SpeedCut): Keep on, Off above 1x (0.6.10), Off above 1.5x (default: the user's old 1.5x cap, now
+    /// saving the cost too), Off above 2x. Covers cloth, capes, beads, hair, chest, glutes, tails, body chains, ropes and weapon sashes.</summary>
+    [Setting(Strings.En.SpedUpLabel, Hint = Strings.En.SpedUpHint, Options = ["Keep on", "Off above 1x", "Off above 1.5x", "Off above 2x"])]
+    public string PhysicsWhenSpedUp { get; set; } = "Off above 1.5x";
+
     /// <summary>The chest spring on female characters (LEAF.ini ChestSpring, default on).</summary>
     [Setting(Strings.En.ChestSpringLabel, Hint = Strings.En.ChestSpringHint)]
     public bool ChestSpring { get; set; } = true;
@@ -37,10 +42,37 @@ public sealed class LeafSettings
     [Setting(Strings.En.ChestPresetLabel, Hint = Strings.En.ChestPresetHint, Options = ["Firm", "Soft", "Loose"])]
     public string ChestPreset { get; set; } = "Soft";
 
-    /// <summary>The glute spring (LEAF adds two bones to a copy of the body). Default Off
+    [Setting(Strings.En.ChestSideLabel, Hint = Strings.En.ChestSideHint, Min = 0.0, Max = 1.5, Step = 0.05, SubGroup = Strings.En.ChestTuneGroup)]
+    public float ChestSide { get; set; } = 0.60f;
+
+    [Setting(Strings.En.ChestTiltLabel, Hint = Strings.En.ChestTiltHint, Min = 0.0, Max = 1.0, Step = 0.05, SubGroup = Strings.En.ChestTuneGroup)]
+    public float ChestTilt { get; set; } = 0.55f;
+
+    [Setting(Strings.En.ChestInLabel, Hint = Strings.En.ChestInHint, Min = 0.0, Max = 1.0, Step = 0.05, SubGroup = Strings.En.ChestTuneGroup)]
+    public float ChestIn { get; set; } = 0.35f;
+
+    /// <summary>The glute spring (LEAF adds two bones to a copy of the body). Default Natural (user 2026-12-05: "make LEAF hair on by default")
     /// until the user has seen it in game. Applies to looks built after the change (re-equip, or load).</summary>
-    [Setting(Strings.En.GluteLabel, Hint = Strings.En.GluteHint, Options = ["Off", "Firm", "Soft", "Loose"])]
+    [Setting(Strings.En.GluteLabel, Hint = Strings.En.GluteHint, Options = ["Off", "Firm", "Soft", "Loose", "Bouncy", "Extra Boing"])]
     public string GluteSpring { get; set; } = "Off";
+
+    /// <summary>LEAF Hair (2026-12-04): long hair, pony tails, braids and beards get strand bones of their own and move (HairRig). Default Natural (user 2026-12-05: "make LEAF hair on by default")
+    /// until the user has seen it in game. Applies to looks built after the change (re-equip, or load).</summary>
+    [Setting(Strings.En.HairLabel, Hint = Strings.En.HairHint, Options = ["Off", "Subtle", "Natural", "Lively"])]
+    public string HairPhysics { get; set; } = "Natural";
+
+    /// <summary>LEAF Hair on beards too (a short sway only).</summary>
+    [Setting(Strings.En.HairBeardsLabel, Hint = Strings.En.HairBeardsHint)]
+    public bool HairBeards { get; set; } = true;
+
+    [Setting(Strings.En.HairCohesionLabel, Hint = Strings.En.HairCohesionHint, Min = 0.0, Max = 1.0, Step = 0.05, SubGroup = Strings.En.HairTuneGroup)]
+    public float HairCohesion { get; set; } = 0.35f;
+
+    [Setting(Strings.En.HairBangsLabel, Hint = Strings.En.HairBangsHint, Min = 0.0, Max = 1.0, Step = 0.05, SubGroup = Strings.En.HairTuneGroup)]
+    public float HairBangs { get; set; } = 0.50f;
+
+    [Setting(Strings.En.HairDragLabel, Hint = Strings.En.HairDragHint, Min = 0.5, Max = 2.0, Step = 0.05, SubGroup = Strings.En.HairTuneGroup)]
+    public float HairDrag { get; set; } = 1.0f;
 
     /// <summary>Auto-tails: a race body's rigid tail found by its shape gets bones of its own and swings (the body-chains "tail" spring). Default
     /// Off. A body's own Sway_ chains or a leaf.json "chains" rule win. Applies to looks built after the change.</summary>
@@ -55,6 +87,15 @@ public sealed class LeafSettings
     /// Applied like BackpackTassels (HostPatches FillPrefix -> Garments.HeadTails, W4).</summary>
     [Setting(Strings.En.HeadTailsLabel, Hint = Strings.En.HeadTailsHint)]
     public bool HeadTails { get; set; } = true;
+
+    /// <summary>Ropes and chains between characters (2026-12-04, Ropes\RopeGame): on by default; off draws none and drops every live rope.
+    /// Applied in the ropes' own draw-list hook, at once.</summary>
+    [Setting(Strings.En.RopesLabel, Hint = Strings.En.RopesHint)]
+    public bool Ropes { get; set; } = true;
+
+    /// <summary>The rope cap (RopeRuleParams.MaxRopes): the nearest to the camera first, 4..48, default 24.</summary>
+    [Setting(Strings.En.MaxRopesLabel, Hint = Strings.En.MaxRopesHint, Min = 4, Max = 48, Step = 1)]
+    public float MaxRopes { get; set; } = 24f;
 
     // ---- WP-I (2026-11-16): the LEAF window's simple layer, also on the page. The window's own values (sliders, feels, presets) go to the
     // mod's LEAF.ini, the advanced layer (LeafLive). Read by other packages through LeafLive.Current (never from here on a worker thread).

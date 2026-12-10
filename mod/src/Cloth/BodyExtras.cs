@@ -22,18 +22,21 @@ namespace PZA.LEAF.Meitou.Cloth;
 
 public static class GluteConfig
 {
-    public const string Off = "Off", Firm = "Firm", Soft = "Soft", Loose = "Loose";
-    public static readonly string[] Presets = [Off, Firm, Soft, Loose];
+    public const string Off = "Off", Firm = "Firm", Soft = "Soft", Loose = "Loose", Bouncy = "Bouncy", ExtraBoing = "Extra Boing";
+    public static readonly string[] Presets = [Off, Firm, Soft, Loose, Bouncy, ExtraBoing];
     static volatile string s_preset = Off;
     static volatile bool s_tails;
     public static string Preset => s_preset;
     public static bool On => s_preset != Off;
+    /// <summary>Extra Boing: the plateau blend on the body copy (leafcore glute mode 2) as well as its own spring. Like the preset, a body copy
+    /// changes blend when the look is rigged again (re-equip or load).</summary>
+    public static bool Boing => s_preset == ExtraBoing;
     public static bool AutoTails => s_tails;
 
     /// <summary>Copied from the Settings page once a frame on the render thread (HostPatches), read by the look builder and the pose workers.</summary>
     public static void Set(string? preset, bool autoTails)
     {
-        s_preset = preset is Firm or Soft or Loose ? preset : Off;
+        s_preset = preset is Firm or Soft or Loose or Bouncy or ExtraBoing ? preset : Off;
         s_tails = autoTails;
     }
 
@@ -41,14 +44,17 @@ public static class GluteConfig
     public static LeafChestParams Params(string preset)
     {
         var p = new LeafChestParams { Size = (uint)Unsafe.SizeOf<LeafChestParams>(), Gain = 1f };
-        (p.Hz, p.Damp, p.MaxUp, p.MaxSide, p.MaxIn, p.SideGain, p.InGain) = preset switch
+        // Firm / Soft / Loose: the 2026-11-30 values (0.6.3). User 2026-12-04, after the before / after clips: the 0.6.3 Loose "looks far more
+        // realistic"; the livelier tune (gain 2, less damping, wider caps, with the plateau blend) is its own preset, Extra Boing.
+        (p.Hz, p.Damp, p.Gain, p.MaxUp, p.MaxSide, p.MaxIn, p.SideGain, p.InGain) = preset switch
         {
-            // 2026-11-30 (user: "Not seeing ANY butt jiggle"): the scope's starting values (Firm 1 cm, Soft 1.6, Loose 2.4 at 3.8-5.5 Hz) were
-            // never swept and barely showed; now the chest spring's range (0.10 = 1 cm): Firm 2.2 cm, Soft 3.4 cm at the chest's Soft rate,
-            // Loose 4.8 cm. Snug clothes still follow; a plate layer still caps the body at RigidCap.
-            Firm => (4.2f, 0.40f, 0.22f, 0.12f, 0.07f, 0.18f, 0.22f),
-            Loose => (2.6f, 0.25f, 0.48f, 0.20f, 0.10f, 0.22f, 0.32f),
-            _ => (3.4f, 0.32f, 0.34f, 0.16f, 0.09f, 0.20f, 0.28f),   // Soft
+            Firm => (4.2f, 0.40f, 1.0f, 0.22f, 0.12f, 0.07f, 0.18f, 0.22f),
+            Loose => (2.6f, 0.25f, 1.0f, 0.48f, 0.20f, 0.10f, 0.22f, 0.32f),
+            // Bouncy (user 2026-12-04, "Add Bouncy first"): between Loose and Extra Boing, on Loose's realistic 0.6.3 blend: a livelier spring
+            // (gain 1.5, damping 0.20: a second wobble after a stop), caps half way; the region does not grow
+            Bouncy => (3.0f, 0.20f, 1.5f, 0.58f, 0.21f, 0.15f, 0.26f, 0.43f),
+            ExtraBoing => (3.2f, 0.16f, 2.0f, 0.70f, 0.22f, 0.20f, 0.30f, 0.55f),
+            _ => (3.4f, 0.32f, 1.0f, 0.34f, 0.16f, 0.09f, 0.20f, 0.28f),   // Soft
         };
         return p;
     }
@@ -81,11 +87,16 @@ public static class BodyExtras
     public static BodyExtrasSpec? For(string bodyMeshFile, SkeletonRig body, bool glute, bool tail)
     {
         if (!glute && !tail) return null;
-        string key = bodyMeshFile + "|" + body.BoneCount + "|" + (glute ? "g" : "") + (tail ? "t" : "");
-        return s_cache.GetOrAdd(key, _ => new Lazy<BodyExtrasSpec?>(() => Make(bodyMeshFile, body, glute, tail))).Value;
+        bool boing = glute && GluteConfig.Boing;   // Extra Boing: its own copy with the plateau blend (2026-12-04)
+        string key = CacheKey(bodyMeshFile, body.BoneCount, glute, tail, boing);
+        return s_cache.GetOrAdd(key, _ => new Lazy<BodyExtrasSpec?>(() => Make(bodyMeshFile, body, glute, tail, boing))).Value;
     }
 
-    static unsafe BodyExtrasSpec? Make(string bodyMeshFile, SkeletonRig body, bool glute, bool tail)
+    /// <summary>The body copy's cache key: a different blend (Extra Boing) is a different copy; without glutes the blend does not count.</summary>
+    public static string CacheKey(string bodyMeshFile, int boneCount, bool glute, bool tail, bool boing) =>
+        bodyMeshFile + "|" + boneCount + "|" + (glute ? "g" : "") + (glute && boing ? "b" : "") + (tail ? "t" : "");
+
+    static unsafe BodyExtrasSpec? Make(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, bool boing = false)
     {
         string name = Path.GetFileName(bodyMeshFile);
         try
@@ -129,7 +140,7 @@ public static class BodyExtras
                 fixed (LeafBodyxVw* po = outVw)
                 {
                     var i = new LeafBodyxIn { Size = (uint)sizeof(LeafBodyxIn), Verts = n, Pos = pp, Vw = pv, TriIndices = ta.Length, Tris = pt, Bones = nb,
-                        Names = (byte**)pn, BindPos = pb, Mesh = pm, Glute = glute ? 1 : 0, Tail = tail ? 1 : 0, FirstExtra = nb };
+                        Names = (byte**)pn, BindPos = pb, Mesh = pm, Glute = glute ? (boing ? 2 : 1) : 0, Tail = tail ? 1 : 0, FirstExtra = nb };
                     rc = LeafCore.leaf_bodyx_build(&i, &o, po);
                 }
             }
@@ -171,7 +182,7 @@ public static class BodyExtras
                 }
                 return list;
             });
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + key(glute, tail) + Version)))[..12];
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + key(glute, tail) + (boing ? "b" : "") + Version)))[..12];   // Loose / Soft / Firm: the 0.6.3 name
             Directory.CreateDirectory(Leaf.RigFilesDir);
             string path = Path.Combine(Leaf.RigFilesDir, $"{Path.GetFileNameWithoutExtension(name)}.leafbody.{hash}.mesh");
             if (!File.Exists(path) || new FileInfo(path).Length != copy.Length) { File.WriteAllBytes(path + ".tmp", copy); File.Move(path + ".tmp", path, overwrite: true); }
@@ -182,7 +193,7 @@ public static class BodyExtras
                                : tail ? "no tail (" + tWhy + ")" : "")
                 + $"; {o.Changed} vertices reweighted";
             Interlocked.Increment(ref Made);
-            Leaf.LogRule("body extras " + name, $"LEAF body extras '{name}': {summary}; {bones.Count} bone(s) after the body's {nb}; copy {Path.GetFileName(path)}");
+            Leaf.LogRule("body extras " + name + (boing ? " boing" : ""), $"LEAF body extras '{name}'{(boing ? " (Extra Boing blend)" : "")}: {summary}; {bones.Count} bone(s) after the body's {nb}; copy {Path.GetFileName(path)}");
             var gp = new List<Vector3>(); var gs = new List<float>(); var gd = new List<byte>();
             if (o.Glute != 0)
                 for (int v = 0; v < n; v++)
@@ -257,7 +268,7 @@ public static class GluteTransfer
                 foreach (var (b, w) in list) outList.Add((v, b, w));
                 continue;
             }
-            share = MathF.Min(share, 0.85f);
+            share = MathF.Min(share, 0.95f);   // GluteRig.h GLUTE_PEAK
             var ws = new List<(int B, float W)>();
             foreach (var (b, w) in list)
             {
@@ -344,7 +355,13 @@ public static class GluteTransfer
 public sealed unsafe class GluteChar
 {
     public const int Max = 64;
-    public static int Live, Writes, Releases, Faults, Held, NonFinite;
+    public static int Live, Writes, Releases, Faults, Held, NonFinite, Evicted, Refused;
+    /// <summary>A spring not drawn for this long may give its place to a new character when the table is full (2026-12-06).</summary>
+    public const long IdleMs = 2000;
+    /// <summary>The clock the cap reads (ms); the fuzz harness sets its own.</summary>
+    public static Func<long> Now = () => Environment.TickCount64;
+    long _drawnMs;
+    int _counted = 1;   // 1 while it holds a place in Live (Retire or the finalizer gives it back, once)
     /// <summary>Characters whose last step was capped by a rigid layer over the glutes (RigidCap), for the 5 s line.</summary>
     public bool Capped => _capped;
     public bool Off => _off;
@@ -369,9 +386,10 @@ public sealed unsafe class GluteChar
         var invBind = Quaternion.Inverse(_pelvisBind);
         _up = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, invBind));   // world up at bind, in Pelvis space
         _in = Vector3.Normalize(Vector3.Transform(Vector3.UnitZ, invBind));   // into the body (model +Z = front), in Pelvis space
+        _drawnMs = Now();
         Interlocked.Increment(ref Live);
     }
-    ~GluteChar() { Interlocked.Decrement(ref Live); Report.Glute.Retire(Book); }
+    ~GluteChar() { if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live); Report.Glute.Retire(Book); }
     static int s_serial;
     /// <summary>Its book in the glute ledger (0.6.3: counters in managed memory, written by its own step).</summary>
     public readonly CounterLedger.Entry Book = Report.Glute.Open("glute " + Interlocked.Increment(ref s_serial));
@@ -383,6 +401,9 @@ public sealed unsafe class GluteChar
     {
         if (Book.IsRetired) return;
         _off = true;
+        // 2026-12-06 (user: "glutes doing literally nothing even on Bouncy"): Live went down only in the finalizer, so after 64 looks a
+        // session refused every new spring, silently, the player's own included; a retired spring gives its place back now
+        if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live);
         Report.Glute.Retire(Book);
         _h.Dispose();
     }
@@ -408,13 +429,49 @@ public sealed unsafe class GluteChar
         return n;
     }
 
+    /// <summary>The spring to give up its place (pure): the one drawn longest ago, if that was at least minIdle ago; -1 when every one was
+    /// drawn more recently (they are all on screen). Ties: the first.</summary>
+    public static int PickVictim(long[] drawnMs, long now, long minIdle)
+    {
+        int best = -1; long bestT = long.MaxValue;
+        for (int i = 0; i < drawnMs.Length; i++)
+            if (now - drawnMs[i] >= minIdle && drawnMs[i] < bestT) { bestT = drawnMs[i]; best = i; }
+        return best;
+    }
+
+    /// <summary>Its place in the table: true while it holds one (for the checks).</summary>
+    public bool Counted => Volatile.Read(ref _counted) == 1;
+
+    /// <summary>Lets a character's spring go (physics while sped up): its place is given back; a fresh one starts at rest when it is asked again.</summary>
+    public static void Drop(object state)
+    {
+        if (!s_byState.TryGetValue(state, out _)) return;
+        lock (s_create) if (s_byState.TryGetValue(state, out var c)) { s_byState.Remove(state); c.Retire(); }
+    }
+
     public static GluteChar? For(object state, object asset, ExtRig ext, int l)
     {
         if (s_byState.TryGetValue(state, out var c) && ReferenceEquals(c._asset, asset)) return c;
         lock (s_create)
         {
             if (s_byState.TryGetValue(state, out c)) { if (ReferenceEquals(c._asset, asset)) return c; s_byState.Remove(state); c.Retire(); }
-            if (Live >= Max) return null;
+            if (Live >= Max)
+            {   // full: the spring drawn longest ago (not drawn for IdleMs) gives its place, so characters on screen always get one
+                var list = All().ToList();
+                long now = Now();
+                int v = PickVictim(list.Select(x => x._drawnMs).ToArray(), now, IdleMs);
+                if (v >= 0)
+                {
+                    var old = list[v]; s_byState.Remove(old._state); old.Retire(); Interlocked.Increment(ref Evicted);
+                    Leaf.LogRule("glute evict", $"LEAF glute spring table full ({Max}): the one drawn longest ago gives its place (further ones counted in the 5 s line)");
+                }
+                if (Live >= Max)
+                {
+                    Interlocked.Increment(ref Refused);
+                    Leaf.LogRule("glute full", $"LEAF glute spring refused: {Max} springs all drawn in the last {IdleMs / 1000.0:0.#} s (further ones counted in the 5 s line)");
+                    return null;
+                }
+            }
             nint h = LeafCore.leaf_chest_create();
             if (h == 0) { Leaf.LogRule("glute refused", "LEAF glute spring refused: " + LeafCore.LastError()); return null; }
             c = new GluteChar(state, asset, ext, l, h);
@@ -439,6 +496,9 @@ public sealed unsafe class GluteChar
             return;
         }
         _released = false;
+        // stepping this frame: it keeps its place in a full table. Not before the release above (0.6.6, the user's 0.27.0 log 2026-12-06):
+        // NPCs the state rules hide were marked drawn every frame without moving, filled the table and the player's spring was refused
+        _drawnMs = Now();
         bool snap = previous.Length == bones.Length && previous[_pelvis].Equals(bones[_pelvis]) && previous[_l].Equals(bones[_l]);
         var restL = Rest(_bindL, bones[_pelvis], bones[_thighL]);
         var restR = Rest(_bindR, bones[_pelvis], bones[_thighR]);
@@ -515,6 +575,12 @@ public static class BodyExtrasDrive
     {
         var x = ext.Extras;
         if (x is null) return;
+        if (SpeedCut.Off)
+        {   // physics while sped up: the glute spring and the tail driver let go (their bones rest on the bind); fresh ones at 1x
+            GluteChar.Drop(state);
+            if (s_tails.TryGetValue(state, out _)) s_tails.Remove(state);
+            return;
+        }
         if (x.Glute >= 0) GluteChar.For(state, asset, ext, ext.ExtrasBase + x.Glute)?.Step(bones, previous, world, ragdoll);
         if (x.Tail >= 0 && x.TailBones >= 2 && !ragdoll)
         {

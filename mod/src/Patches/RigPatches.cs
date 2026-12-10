@@ -92,6 +92,14 @@ public static class RigPatches
         s_meshHasSway = mesh?.GetParameters().Length == 10;
         if (mesh is null) lines.Add("MISSING CharacterContent.Mesh(path, boneCount, ..., worn)");
         else Patch(cc, "Mesh", [.. mesh.GetParameters().Select(p => p.ParameterType)], prefix: nameof(MeshPrefix));
+        // R2 on the fitted path (2026-12-06): FittedMesh(string path, int? boneCount, float lodScale, LimbHide? limbs, bool close, bool worn,
+        // GearSway.Bake? sway, ArmourClipFix.Spec fit), the same on Meitou 0.24.0 .. 0.27.0 (found by its names: two of the types are private).
+        // Older Meitou has no armour clipping fix: nothing to patch.
+        var fitted = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == "FittedMesh" && m.GetParameters() is { Length: 8 } ps
+            && ps[0].Name == "path" && ps[0].ParameterType == typeof(string) && ps[1].Name == "boneCount" && ps[1].ParameterType == typeof(int?)
+            && ps[5].Name == "worn" && ps[5].ParameterType == typeof(bool) && ps[6].Name == "sway" && ps[7].Name == "fit");
+        FittedPatched = fitted is not null;
+        if (fitted is not null) Patch(cc, "FittedMesh", [.. fitted.GetParameters().Select(p => p.ParameterType)], prefix: nameof(FittedPrefix));
         // R7 (0.5.3, Meitou 0.22's gear sway): Build calls HangSways(asset, rig) and AddSwayColliders(asset, rig) after AddItemParts, and with a
         // non-skinned sway point (a weapon at the hip or back) they pose the rig with asset.Shape, whose BoneSize is the body's 30 entries while the
         // extended rig has the cloth handles too: IndexOutOfRange in Build (docs/rig-patch.md, bench 2026-11-18). Pad the shape before each.
@@ -262,6 +270,23 @@ public static class RigPatches
             }
             foreach (var (part, wornPath, choice) in picked)
             {
+                if (choice.Kind == ClothKind.Hair)
+                {   // LEAF Hair (HairRig): a manual segment like the beads, budgeted here; off / refused -> Kenshi's own mesh (logged)
+                    bool beard = part.Slot == AttachSlot.Beard;
+                    if (!HairConfig.On || (beard && !HairConfig.Beards)) continue;
+                    bool female = bodyPath.Contains("female", StringComparison.OrdinalIgnoreCase);
+                    string? testStyle = HairRig.TestStyle(c, female, beard, rigs.FindMesh);   // headless test only (env); null in a player's game
+                    if (HairRig.Spec(wornPath, beard, bodyRig, rigs.FindMesh(bodyPath) ?? bodyPath, out _, testStyle) is not { } hs2) continue;
+                    if (used + hs2.Bones.Length > Leaf.MaxBones)
+                    {
+                        budget.Add($"{hs2.WornName} (hair) {hs2.Bones.Length} OVER");
+                        Leaf.LogRule("bone budget", Strings.Format("log.budget_over", hs2.WornName + " (hair)", hs2.Bones.Length, used, Leaf.MaxBones));
+                        continue;
+                    }
+                    used += hs2.Bones.Length;
+                    beadSpecs.Add(hs2); names.Add(hs2.WornName); budget.Add($"{hs2.WornName} (hair) {hs2.Bones.Length}");
+                    continue;
+                }
                 if (choice.Kind == ClothKind.Pack) AskBeads();
                 if (choice.Kind == ClothKind.Cape)
                 {   // a leaf.json hand rig: a manual segment (HandRig), budgeted like the garments; refused -> the auto-rig stands in (logged)
@@ -332,15 +357,34 @@ public static class RigPatches
 
     // Every argument goes through __args (read and written): Harmony copies __args back after the prefix, so mixing it with ref parameters
     // could put an old value back.
-    static void MeshPrefix(object?[] __args)
+    static void MeshPrefix(object?[] __args) => Swap(__args, 8, s_meshHasSway ? 9 : -1, "Mesh");
+
+    /// <summary>R2 on Meitou's fitted path (2026-12-06): with the armour clipping fix on (Meitou's Fixes page, on by default since 2026-11-30)
+    /// a part Meitou fits (trousers under a top, a woman's armour that reuses the male mesh, 0.27's leg prosthetics under trousers) loads
+    /// through FittedMesh(path, boneCount, lodScale, limbs, close, worn, sway, fit), not Mesh: LEAF's swap never ran there, so those parts
+    /// kept no glute copy, no cloth and no strand. The same swap, here; Meitou's fit then moves the copy's vertices, which sit where the
+    /// original's do.</summary>
+    static void FittedPrefix(object?[] __args)
+    {
+        if (t_ctx?.Ext is not null) Interlocked.Increment(ref FittedCalls);
+        Swap(__args, 5, 6, "FittedMesh");
+    }
+    public static long FittedCalls;
+    /// <summary>The fitted path was found and patched (Meitou 0.24+).</summary>
+    public static bool FittedPatched;
+
+    /// <summary>The swap both loaders share: argument 0 the path, 1 the bone count, <paramref name="wornAt"/> worn, <paramref name="swayAt"/> the
+    /// gear-sway bake (-1: none).</summary>
+    static void Swap(object?[] __args, int wornAt, int swayAt, string via)
     {
         var ctx = t_ctx;
         if (ctx?.Ext is not { } ext || (int?)__args[1] != ext.Rig.BoneCount) return;
+        string? before = __args[0] as string;
         try
         {
             string path = (string)__args[0]!;
-            bool worn = (bool)__args[8]!;
-            bool sway = s_meshHasSway && __args[9] is not null;
+            bool worn = (bool)__args[wornAt]!;
+            bool sway = swayAt >= 0 && __args[swayAt] is not null;
             if (worn && ctx.GluteByWorn is { Count: > 0 } gbw && gbw.TryGetValue(Path.GetFileName(path), out var gpath))
             {   // a garment over the glutes: its glute copy, at the full count (its weights reach the glute bones)
                 __args[0] = gpath;
@@ -353,20 +397,20 @@ public static class RigPatches
                 ctx.Swaps++;
                 Interlocked.Increment(ref BodyExtras.Swaps);
                 Leaf.LogRule("R2 body swap " + bx.BodyMesh, $"LEAF R2 body swap: '{bx.BodyMesh}' -> {Path.GetFileName(bx.RigMeshPath)} ({bx.Summary})");
-                if (sway) { __args[9] = null; ctx.SwayOff++; }
+                if (sway) { __args[swayAt] = null; ctx.SwayOff++; }
                 return;
             }
             if (worn && ctx.ByWorn.TryGetValue(Path.GetFileName(path), out var sg))
             {
                 __args[0] = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), at the full count (F-a)
                 ctx.Swaps++;
-                if (sway) { __args[9] = null; ctx.SwayOff++; }   // LEAF moves this mesh: Meitou's gear sway must not swing it too
+                if (sway) { __args[swayAt] = null; ctx.SwayOff++; }   // LEAF moves this mesh: Meitou's gear sway must not swing it too
             }
             else if (worn && ctx.BeadByWorn.TryGetValue(Path.GetFileName(path), out var bsg))
             {
                 __args[0] = bsg.RigMeshPath;   // WP-F's strand mesh (shifted when it sits after the garments)
                 ctx.Swaps++;
-                if (sway) { __args[9] = null; ctx.SwayOff++; }
+                if (sway) { __args[swayAt] = null; ctx.SwayOff++; }
             }
             else if (sway)
                 ctx.SwayKept++;   // a backpack Meitou bakes to swing: its bake is sized for this full count, so it stays as Meitou made it
@@ -376,7 +420,12 @@ public static class RigPatches
                 ctx.Reduced++;
             }
         }
-        catch (Exception e) { Leaf.Exception("Mesh prefix", e); }
+        catch (Exception e) { Leaf.Exception(via + " prefix", e); }
+        finally
+        {
+            if (via == "FittedMesh" && __args[0] is string now && before is not null && !string.Equals(now, before, StringComparison.Ordinal))
+                Leaf.LogRule("R2 fitted " + Path.GetFileName(before), $"LEAF R2 on Meitou's armour-fit path: '{Path.GetFileName(before)}' -> {Path.GetFileName(now)} (Meitou's clipping fit kept)");
+        }
     }
 
     // ---------------------------------------------------------------- R7: Meitou 0.22's HangSways / AddSwayColliders (inside Build)
@@ -447,7 +496,7 @@ public static class RigPatches
                 if (ext.Beads.Length > 0) { var rend = __instance; CapeChar.KeyOfState = st => KeyOf(rend, st); }   // the hand-rig cape's c:slot.gen id
                 foreach (var bsg in ext.Beads)
                 {
-                    var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : BeadStep;   // hand-rig capes: the cape step (not ported yet); beads: WP-F's
+                    var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : bsg.Spec.Kind == WeaponSash.Kind ? SashChar.StepFn : bsg.Spec.Kind == HairRig.Kind ? HairRig.StepFn : BeadStep;   // hand-rig capes: the cape step; weapon sashes; LEAF Hair; beads: WP-F's
                     if (step is null) continue;
                     try { step(state, asset, ext, bsg, bones, previous, world); }
                     catch (Exception e) { Leaf.Exception(bsg.Spec.Kind + " step", e); }
@@ -458,13 +507,13 @@ public static class RigPatches
                 BodyExtrasDrive.Step(state, asset, extX, GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, GameAccess.StatePosedRagdoll(state) is not null);
 
             // the chest spring: any rig with the female chest bones (body handles; independent of the cloth)
-            if (ChestConfig.On && ChestRig.Of(rig) is { } chestRig)
+            if (ChestConfig.On && !SpeedCut.Off && ChestRig.Of(rig) is { } chestRig)   // sped up: let go (Kenshi's own chest pose), a fresh spring at 1x
                 ChestChar.For(state, asset, chestRig)?.Step(GameAccess.StateBones(state), GameAccess.StatePrevious(state), world,
                     GameAccess.StatePosedRagdoll(state) is not null);
             else ChestChar.Drop(state);
 
             // body chains (2026-11-27): a body mesh's own Sway_ chains that a leaf.json "chains" rule names, every drawn frame
-            if (LeafLive.Current.Enabled) BodyChains.Step(state, asset, rig, GameAccess.StateBones(state), world);
+            if (LeafLive.Current.Enabled) { if (SpeedCut.Off) BodyChains.Drop(state); else BodyChains.Step(state, asset, rig, GameAccess.StateBones(state), world); }
         }
         catch (Exception e) { Leaf.Exception("Repose postfix", e); }
     }

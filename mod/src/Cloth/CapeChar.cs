@@ -34,10 +34,15 @@ public sealed unsafe class CapeChar
     Vector3 _origin; bool _haveOrigin;
     object? _extraKey; bool _extraSet;
     object? _state;
-    bool _hasFlight;   // a grid has leaf.json flight poses (ABI 21): ask WasdLink each step
+    bool _hasFlight;
+    float _airScale = 1f;   // leaf.json "air" (XPBD's air density x this; 2026-12-04)   // a grid has leaf.json flight poses (ABI 21): ask WasdLink each step
     LeafFlightAirTrack _air = FlightAir.NewTrack();   // 2026-11-30: the air of flight (ABI 23) for this wearer
     int _solver = LeafCore.SolverLegacy;              // 2026-12-01: ABI 26 active solver on this cape handle (leafcore starts Legacy; Step syncs to Solver)
     public static volatile int Solver = LeafCore.SolverXpbd;
+    /// <summary>2026-12-04: XPBD takes the whole game time (true); false = the 0.6.2 behaviour, for the offline loft table's "before" only.</summary>
+    public static bool XpbdIgnoresSpeedCap = true;
+    /// <summary>Offline loft table only: changes XPBD's parameters when a cape selects it (null in the game).</summary>
+    public static Func<LeafXpbdParams, LeafXpbdParams>? XpbdForCheck;
     public static int SolverOf(string? choice) => string.Equals(choice, "Legacy", StringComparison.Ordinal) ? LeafCore.SolverLegacy : LeafCore.SolverXpbd;
     public bool Off; public string OffWhy = "";
     public int Steps, Written, Refused, Frozen;
@@ -98,6 +103,11 @@ public sealed unsafe class CapeChar
             LeafCore.leaf_cape_get_info(c, &info);
             var cc = new CapeChar(ext, seg, asset, h, nb, nc, row, id);
             cc._hasFlight = ApplyLeafJson(c, info.Grids, seg.Spec.WornName, id);
+            if (LeafJsonRules.Find(seg.Spec.WornName, null, out var airFrom)?.Air is float air && float.IsFinite(air))
+            {
+                cc._airScale = Math.Clamp(air, LeafJsonRules.AirMin, LeafJsonRules.AirMax);
+                Leaf.LogRule("cape air " + seg.Spec.WornName, $"LEAF cape '{seg.Spec.WornName}': leaf.json air x{cc._airScale:0.##} for the XPBD solver ({airFrom})");
+            }
             Leaf.LogRule("cape up", Strings.Format("log.cape_up", id, seg.Spec.WornName, nb + nc, info.Grids, info.Chains, nc, info.Body == 1 ? "BODY" : "LOCAL"));
             if (moved > 0) Leaf.Log(Strings.Format("log.cape_rows", id, seg.Spec.WornName, moved));
             return cc;
@@ -210,7 +220,11 @@ public sealed unsafe class CapeChar
             {
                 double d = t - _tLast; if (d > 0) _tLast = t; else d = 0;
                 gameDt = (float)d;   // unscaled game seconds: the flight air measures the wearer's speed over these
-                dt = MathF.Min((float)d * (dtScale > 0 && float.IsFinite(dtScale) ? dtScale : 1f), Leaf.MaxDt);   // dtScale = WP-B's cloth speed cap
+                // dtScale = WP-B's cloth speed cap. 2026-12-04 (the user: full loft "ONLY ... at 5x speed"): the cap shrank cloth time at high game
+                // speed while the pins still moved the full game distance, so the cape saw ~3x the real speed at 5x. XPBD substeps itself (small,
+                // capped steps), so it takes the whole game time; the legacy solver keeps the cap.
+                float scale = Solver == LeafCore.SolverXpbd && XpbdIgnoresSpeedCap ? 1f : (dtScale > 0 && float.IsFinite(dtScale) ? dtScale : 1f);
+                dt = MathF.Min((float)d * scale, Leaf.MaxDt);
             }
             if (!_haveOrigin || Vector3.Distance(wtrans, _origin) > Leaf.RebaseDistance)
             { _origin = new Vector3(MathF.Round(wtrans.X), MathF.Round(wtrans.Y), MathF.Round(wtrans.Z)); _haveOrigin = true; }
@@ -262,7 +276,15 @@ public sealed unsafe class CapeChar
             int wantSolver = Solver;
             if (wantSolver != _solver)
             {
-                int src = LeafCore.leaf_cape_set_solver(_h, wantSolver, null);
+                int src;
+                if (wantSolver == LeafCore.SolverXpbd && (_airScale != 1f || XpbdForCheck is not null))
+                {   // XPBD with this item's leaf.json air (and the offline table's own change)
+                    var xp = LeafCore.DefaultXpbdParams();
+                    xp.AirDensity *= _airScale;
+                    if (XpbdForCheck is { } xf) xp = xf(xp);
+                    src = LeafCore.leaf_cape_set_solver(_h, wantSolver, &xp);
+                }
+                else src = LeafCore.leaf_cape_set_solver(_h, wantSolver, null);
                 if (src == LeafCore.Ok) _solver = wantSolver;
             }
             if (_hasFlight)   // 2026-11-29: the wearer's flight mode from PZA's WASD & Controller Support (ground when it is missing / the wearer walks)

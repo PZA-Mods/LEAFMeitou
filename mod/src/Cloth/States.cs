@@ -255,6 +255,7 @@ public static class States
     // ---- settings (LEAF.ini [LEAF]: StateRules, ClothSpeedCap; LOD keys in Lod.FromIni)
     public static bool RulesOn = true;
     public static float ClothSpeedCap = 1.5f;
+    public static long SpeedHides;   // gate answers of Hide for SpeedCut (counted)
     public static readonly AttachParams Params = new();
 
     /// <summary>Real seconds (the plugin's LeafNow: GetTickCount64 since start); the offline check replaces it.</summary>
@@ -427,6 +428,8 @@ public static class States
     public static ClothGate Gate(object charState, long key = long.MinValue)
     {
         var simulate = new ClothGate(ClothAction.Simulate, Rule.None, 1f);
+        // physics while sped up (SpeedCut, 2026-12-07): Hide (no step, no writes; the rig's rest); remembered, so 1x brings one back-from-hide reset
+        if (SpeedCut.Off && Leaf.On) { Interlocked.Increment(ref SpeedHides); return Remember(s_slots.GetValue(charState, _ => new StateSlot()), new ClothGate(ClothAction.Hide, Rule.HighSpeed, 1f)); }
         if (!Leaf.On || !s_readerOk || !RulesOn) return simulate;
         try
         {
@@ -449,6 +452,13 @@ public static class States
     public static ClothGate BeadGate(object charState, long key = long.MinValue)
     {
         var simulate = new ClothGate(ClothAction.Simulate, Rule.None, 1f);
+        if (SpeedCut.Off && Leaf.On)
+        {   // physics while sped up: the beads hide too (back from a hide = one reset)
+            Interlocked.Increment(ref SpeedHides);
+            var s0 = s_slots.GetValue(charState, _ => new StateSlot());
+            s0.BeadLast = new ClothGate(ClothAction.Hide, Rule.HighSpeed, 1f); s0.BeadFrame = Lod.Frame;
+            return s0.BeadLast;
+        }
         if (!Leaf.On || !s_readerOk || !RulesOn) return simulate;
         try
         {

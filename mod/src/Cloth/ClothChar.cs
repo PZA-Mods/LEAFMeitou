@@ -41,8 +41,12 @@ public sealed unsafe class ClothChar
     float _dumpDt;
     long _dumpTick;
 
-    public static int Live;
+    public static int Live, Evicted;
     static int s_recorders;
+    /// <summary>When it was last drawn (GluteChar.Now ms): a full table takes the place of the one drawn longest ago (2026-12-06).</summary>
+    public long DrawnMs = GluteChar.Now();
+    int _counted = 1;   // 1 while it holds a place in Live (Retire or the finalizer gives it back, once)
+    public bool Counted => Volatile.Read(ref _counted) == 1;
 
     /// <summary>Offline check only (tools/check): frees the recorder slots its convention tests used.</summary>
     public static void ResetRecordersForCheck() => s_recorders = 0;
@@ -57,7 +61,7 @@ public sealed unsafe class ClothChar
         Interlocked.Increment(ref Live);
     }
 
-    ~ClothChar() { Interlocked.Decrement(ref Live); Report.Cloth.Retire(Book); }   // a backstop: its counters fold once (managed only)
+    ~ClothChar() { if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live); Report.Cloth.Retire(Book); }   // a backstop: its counters fold once (managed only)
 
     /// <summary>This driver's book in the cloth ledger (counters in managed memory, written by its own step; 2026-12-04).</summary>
     public readonly CounterLedger.Entry Book;
@@ -74,6 +78,8 @@ public sealed unsafe class ClothChar
         {
             if (Book.IsRetired) return;
             Off = true; OffWhy = "retired";
+            // 2026-12-06: Live went down only in the finalizer, so after 64 looks the driver cap refused every new cape (the glute bug)
+            if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live);
             Report.Cloth.Retire(Book);
             Driver.Dispose();
         }
@@ -118,6 +124,7 @@ public sealed unsafe class ClothChar
     /// <summary>dtScale: WP-B's gate (S9: ClothSpeedCap 1.5 and the 10x cap), applied to the shown-clock dt BEFORE the MaxDt clamp.</summary>
     public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale = 1f)
     {
+        DrawnMs = GluteChar.Now();   // drawn this frame: it keeps its place in a full table
         if (Off) return;
         if (!Monitor.TryEnter(Lock)) { Locked++; WriteHeld(bones); return; }   // a dump holds it: keep last frame's cloth
         try { StepLocked(bones, previous, world, dtScale); }
@@ -482,6 +489,7 @@ public static class ClothTable
             arr = new ClothChar?[ext.Segments.Length];
             long k = key();
             if (!States.MayBuild(k)) { ByState.AddOrUpdate(state, arr); return arr; }   // WP-B S11: the rebuild guard (arr all null, logged there)
+            if (ClothChar.Live + arr.Length > Leaf.MaxDrivers) FreePlaces(state, arr.Length);
             for (int i = 0; i < arr.Length; i++)
             {
                 if (ClothChar.Live >= Leaf.MaxDrivers) { Leaf.LogRule("driver cap", Strings.Format("log.driver_cap", Leaf.MaxDrivers)); break; }
@@ -497,5 +505,28 @@ public static class ClothTable
         if (!ByState.TryGetValue(state, out _)) return;
         lock (s_create)
             if (ByState.TryGetValue(state, out var arr)) { ByState.Remove(state); foreach (var c in arr) c?.Retire(); }
+    }
+
+    /// <summary>A full table (2026-12-06): the characters whose drivers were drawn longest ago (none for GluteChar.IdleMs) give their places,
+    /// one whole character at a time, until <paramref name="need"/> fit or none is idle. Caller holds s_create.</summary>
+    static void FreePlaces(object except, int need)
+    {
+        while (ClothChar.Live + need > Leaf.MaxDrivers)
+        {
+            var owners = new List<(object State, ClothChar?[] Arr, long Drawn)>();
+            foreach (var kv in ByState)
+            {
+                if (ReferenceEquals(kv.Key, except)) continue;
+                long last = long.MinValue; bool any = false;
+                foreach (var c in kv.Value) if (c is not null && !c.Retired) { any = true; if (c.DrawnMs > last) last = c.DrawnMs; }
+                if (any) owners.Add((kv.Key, kv.Value, last));
+            }
+            int v = GluteChar.PickVictim(owners.Select(o => o.Drawn).ToArray(), GluteChar.Now(), GluteChar.IdleMs);
+            if (v < 0) return;
+            ByState.Remove(owners[v].State);
+            foreach (var c in owners[v].Arr) c?.Retire();
+            Interlocked.Increment(ref ClothChar.Evicted);
+            Leaf.LogRule("driver evict", $"LEAF cloth: driver table full ({Leaf.MaxDrivers}): the character drawn longest ago gives its places (further ones not logged)");
+        }
     }
 }

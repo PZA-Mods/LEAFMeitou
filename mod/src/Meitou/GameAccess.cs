@@ -7,14 +7,16 @@ using System.Numerics;
 using System.Reflection;
 using HarmonyLib;
 using Meitou.Data.Characters;
+using PZA.MeitouUi;
 
 namespace PZA.LEAF.Meitou.Game;
 
 public static partial class GameAccess
 {
     public const string NsChars = "Meitou.Game.Rendering.Characters.";
+    public const string NsFrame = "Meitou.Game.Rendering.Frame.";
 
-    public static Type CharacterRenderer = null!, CharState = null!, CharacterContent = null!, CharacterAsset = null!, GameHost = null!,
+    public static Type CharacterRenderer = null!, CharState = null!, CharacterContent = null!, CharacterAsset = null!, GameHost = null!, CharacterDrawList = null!,
         DevConsoleHost = null!, AgentChannel = null!;
 
     // CharacterRenderer
@@ -72,6 +74,7 @@ public static partial class GameAccess
         CharacterContent = T(NsChars + "CharacterContent");
         CharacterAsset = T(NsChars + "CharacterAsset");
         GameHost = T("Meitou.Game.GameHost");
+        CharacterDrawList = T(NsFrame + "CharacterDrawList");
         DevConsoleHost = T("Meitou.Game.DevTools.DevConsoleHost");
         AgentChannel = T("Meitou.Game.DevTools.Agents.AgentChannel");
         if (missing.Count > 0) return missing;
@@ -109,6 +112,13 @@ public static partial class GameAccess
         RigLinked = AccessTools.Field(typeof(SkeletonRig), "_linked");   // optional: a rebuilt list is the logged fallback
         return missing;
     }
+
+    /// <summary>The draw-list fill named <paramref name="name"/> (FillDrawList, FillWorldDrawList), by shape: on GameHost up to Meitou 0.26.3-nightly.20261205,
+    /// on the CharacterFeed in host.Characters since the nightly .2. Null when there is none.</summary>
+    public static System.Reflection.MethodInfo? FindFill(string name) => PzaHostShape.Find(GameHost, name, [CharacterDrawList], out _);
+
+    /// <summary>The GameHost behind a patched fill's instance (the host itself, or the character feed that holds it); null when not found.</summary>
+    public static object? HostOf(object? instance) => PzaHostShape.HostOf(instance, GameHost);
 
     /// <summary>The draw key's character id, "c:slot.gen" (GameHost.DrawKey: ((slot &lt;&lt; 32 | gen) + 1) | epoch &lt;&lt; 56).</summary>
     public static (int Slot, uint Gen) KeyToId(long key)

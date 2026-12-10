@@ -48,7 +48,14 @@ public static class BeadPatches
                 finalizer: new HarmonyMethod(AccessTools.Method(typeof(BeadPatches), nameof(AddItemPartsFinalizer))));
             lines.Add($"patched CharacterContent.AddItemParts({string.Join(", ", add.GetParameters().Select(p => p.ParameterType.Name))}) prefix finalizer (the Radiant's stand-in part)");
         }
-        RigPatches.BeadProvider = BeadSpecs.For;
+        RigPatches.BeadProvider = (look, rigs, body, skel) =>
+        {   // the beads, then the weapon sashes (WeaponSash, 2026-11-30): both are manual segments of the extended rig
+            var beads = BeadSpecs.For(look, rigs, body, skel);
+            IReadOnlyList<BeadSpec> sashes;
+            try { sashes = WeaponSash.For(look, rigs, body, skel); }
+            catch (Exception e) { Leaf.Exception("weapon sash provider", e); sashes = []; }
+            return sashes.Count == 0 ? beads : [.. beads, .. sashes];
+        };
         RigPatches.BeadStep = BeadChar.StepFn;
         lines.Add("beads: provider and step hooked into the rig patch (Radiant 10 bones, Prayer 23)");
         return lines;
@@ -57,15 +64,29 @@ public static class BeadPatches
     static void AddItemPartsPrefix(object __instance, CharacterAppearance c)
     {
         t_saved = null; t_look = null;
-        if (!Leaf.On || !BeadConfig.On || s_parts is null) return;
+        if (!Leaf.On || s_parts is null) return;   // BeadConfig.On gates the Radiant below, not the weapon sashes
         try
         {
             if (RigPatches.CurrentExt is not { } ext || !ReferenceEquals(RigPatches.CurrentLook, c)) return;
-            var seg = ext.Beads.FirstOrDefault(b => b.Spec.Tag is BeadInfo { Kind: BeadKind.Radiant });
-            if (seg?.Spec.Tag is not BeadInfo info) return;
             var rigs = (CharacterRigs)GameAccess.ContentRigs.GetValue(__instance)!;
             var db = rigs.Database;
-            if (db.Find(info.RecordId) is not { } record) { Interlocked.Increment(ref InjectSkipped); Leaf.LogRule("beads inject", Strings.Format("beads.inject_none", info.RecordId)); return; }
+            var add = new List<CharacterPart>();
+            // the weapon sashes (2026-11-30): each sash segment's rig mesh as a skinned part of the weapon's record (R2 swaps the file name for the
+            // extended rig's copy); the leaf.json rule's own material, else the mesh's
+            foreach (var ss in ext.Beads)
+                if (ss.Spec.Tag is SashInfo si && db.Find(si.RecordId) is { } wrec)
+                {
+                    add.Add(new CharacterPart { Record = wrec, Mesh = si.GamePath, Field = "mesh", Mode = AttachMode.SharedSkeleton, Slot = AttachSlot.Belt,
+                        Material = si.Rule.Material is { } mid ? db.Find(mid) : null });
+                    Leaf.LogRule("sash inject " + si.RecordId, Strings.Format("log.sash_inject", si.WeaponName, si.RigMeshFile, ss.Count, ss.Base, si.Rule.Material ?? "the mesh's own"));
+                }
+            var seg = BeadConfig.On ? ext.Beads.FirstOrDefault(b => b.Spec.Tag is BeadInfo { Kind: BeadKind.Radiant }) : null;
+            if (seg?.Spec.Tag is not BeadInfo info || db.Find(info.RecordId) is not { } record)
+            {
+                if (seg?.Spec.Tag is BeadInfo bi) { Interlocked.Increment(ref InjectSkipped); Leaf.LogRule("beads inject", Strings.Format("beads.inject_none", bi.RecordId)); }
+                if (add.Count > 0) { var o = s_parts(c); s_parts(c) = [.. o, .. add]; t_saved = o; t_look = c; }
+                return;
+            }
             // the item's own clothing material: its physics attachment's material (Okranite rosary mat: okranite_beads_d / _n.dds)
             GameRecord? mat = null;
             if (record.GetReferences("physics attachment") is [var pa, ..] && db.Find(pa.TargetStringId) is { } att && att.GetReferences("material") is [var mr, ..])
@@ -76,7 +97,7 @@ public static class BeadPatches
                 Slot = AttachSlot.Belt, Material = mat,
             };
             var old = s_parts(c);
-            s_parts(c) = [.. old, stand];
+            s_parts(c) = [.. old, stand, .. add];
             t_saved = old; t_look = c;
             Interlocked.Increment(ref Injected);
             Leaf.LogRule("beads inject", Strings.Format("beads.inject", BeadItems.RadiantStandIn, Path.GetFileName(seg.RigMeshPath), seg.Count, seg.Base, mat?.Name ?? "none"));

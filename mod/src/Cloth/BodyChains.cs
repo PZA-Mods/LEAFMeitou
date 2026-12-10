@@ -119,16 +119,24 @@ public sealed class BodyChainDriver
     public const float SubStep = 1f / 120f, MaxDt = 0.1f, JumpLinks = 4f;
     readonly ChainLink[] _links; readonly int[] _follows; readonly Vector3[] _bind; readonly ChainSpring _spring;
     readonly Vector3[] _tip, _vel, _goal;
+    readonly float _hang;
     bool _valid; double _tLast = double.NaN;
     public long Steps, Resets, Capped;
 
-    public BodyChainDriver(ChainLink[] links, int[] follows, Vector3[] bind, ChainSpring spring)
+    /// <param name="hang">0..1 (2026-11-30, the weapon sash): how far each link's rest direction bends from its posed line toward the world's
+    /// down (<see cref="Hang"/>), so a sash on a raised weapon hangs instead of pointing along the shaft; 0 (body chains, tails) = unchanged.</param>
+    public BodyChainDriver(ChainLink[] links, int[] follows, Vector3[] bind, ChainSpring spring, float hang = 0f)
     {
         (_links, _follows, _bind, _spring) = (links, follows, bind, spring);
+        _hang = float.IsFinite(hang) ? Math.Clamp(hang, 0f, 1f) : 0f;
         _tip = new Vector3[links.Length]; _vel = new Vector3[links.Length]; _goal = new Vector3[links.Length];
     }
 
     public int Links => _links.Length;
+
+    /// <summary>Forget the swing: the next Step starts the links at rest on their posed line (a sash moved between back and hands, or shown
+    /// again: no whip from the old place).</summary>
+    public void Restart() { _valid = false; _tLast = double.NaN; }
 
     /// <summary>Swings the claimed bones in <paramref name="skin"/> (the palette: mesh to model space) for the character at
     /// <paramref name="world"/>; game time <paramref name="t"/> in seconds (a step back or a paused frame is a dt of 0).</summary>
@@ -138,13 +146,17 @@ public sealed class BodyChainDriver
         if (nl == 0 || !Matrix4x4.Invert(world, out var toModel)) return;
         foreach (var l in _links) if (l.Bone >= skin.Length || l.Child >= skin.Length || l.Bone >= _bind.Length || l.Child >= _bind.Length) return;
 
-        Span<Vector3> head = stackalloc Vector3[nl], way = stackalloc Vector3[nl];
+        // way: each link's rest direction (the spring's goal and the cap's axis), bent toward down by the hang; posed: the bone's own line as
+        // the animation drew it (unbent). The turn below rotates the bone from POSED onto its swung line: from the bent way instead, a sash
+        // settled on its hang turned by nothing and stayed along the shaft (0.6.4 sash proof run, 2026-12-04).
+        Span<Vector3> head = stackalloc Vector3[nl], way = stackalloc Vector3[nl], posed = stackalloc Vector3[nl];
         for (int i = 0; i < nl; i++)
         {
             var m = skin[_links[i].Bone] * world;
             head[i] = Vector3.Transform(_bind[_links[i].Bone], m);
             var d = Vector3.Transform(_bind[_links[i].Child], m) - head[i];
-            way[i] = d.LengthSquared() > 1e-12f && float.IsFinite(d.X + d.Y + d.Z) ? Vector3.Normalize(d) : -Vector3.UnitY;
+            posed[i] = d.LengthSquared() > 1e-12f && float.IsFinite(d.X + d.Y + d.Z) ? Vector3.Normalize(d) : -Vector3.UnitY;
+            way[i] = _hang > 0f ? Hang(posed[i], _hang) : posed[i];
         }
 
         float dt = double.IsNaN(_tLast) ? 0f : (float)Math.Max(0, t - _tLast);
@@ -200,7 +212,7 @@ public sealed class BodyChainDriver
         for (int i = 0; i < nl; i++)
         {
             var posedHead = Vector3.Transform(head[i], toModel);
-            var posedWay = Vector3.TransformNormal(way[i], toModel);
+            var posedWay = Vector3.TransformNormal(posed[i], toModel);
             var swungHead = Vector3.Transform(_links[i].Up < 0 ? head[i] : _tip[_links[i].Up], toModel);
             var swungWay = Vector3.Transform(_tip[i], toModel) - swungHead;
             if (posedWay.LengthSquared() < 1e-12f || swungWay.LengthSquared() < 1e-12f) { move[i] = Matrix4x4.Identity; continue; }
@@ -209,6 +221,23 @@ public sealed class BodyChainDriver
         }
         for (int b = 0; b < _follows.Length && b < skin.Length; b++)
             if (_follows[b] >= 0 && _follows[b] < nl) skin[b] *= move[_follows[b]];
+    }
+
+    /// <summary>A unit rest direction bent toward the world's down by <paramref name="hang"/> (0 = as posed, 1 = straight down; pure, the fuzz
+    /// drives it). Always unit length and finite; a direction straight up with hang 0.5 still bends (to the side it leans, else +X).</summary>
+    public static Vector3 Hang(Vector3 way, float hang)
+    {
+        if (!float.IsFinite(way.X + way.Y + way.Z) || way.LengthSquared() < 1e-12f) return -Vector3.UnitY;
+        way = Vector3.Normalize(way);
+        if (!float.IsFinite(hang) || hang <= 0f) return way;
+        if (hang >= 1f) return -Vector3.UnitY;
+        var d = way * (1f - hang) - Vector3.UnitY * hang;
+        if (d.LengthSquared() < 1e-8f)
+        {   // straight up, half way: lean off the vertical rather than vanish
+            var side = new Vector3(way.X, 0f, way.Z);
+            d = side.LengthSquared() > 1e-12f ? Vector3.Normalize(side) : Vector3.UnitX;
+        }
+        return Vector3.Normalize(d);
     }
 
     static Quaternion FromTo(Vector3 a, Vector3 b)
@@ -307,6 +336,9 @@ public static class BodyChains
     static readonly ConditionalWeakTable<object, Claim> s_assets = new();
     static readonly ConditionalWeakTable<object, BodyChainDriver> s_states = new();
     public static long Looks, Drivers, Steps;
+
+    /// <summary>Physics while sped up (SpeedCut): the driver is let go; the chain rests on its bind and a fresh driver starts at 1x.</summary>
+    public static void Drop(object state) { if (s_states.TryGetValue(state, out _)) s_states.Remove(state); }
 
     public static void Step(object state, object asset, SkeletonRig rig, Matrix4x4[] skin, in Matrix4x4 world)
     {

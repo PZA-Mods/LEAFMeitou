@@ -3,8 +3,12 @@
 Usage: python -I stamp.py <LEAF repo> <out header> <flags string>
 
 The stamp names exactly which LEAF\\src the binary was compiled from: the LEAF git revision (+dirty when src has uncommitted
-changes) and a SHA-256 over every file in LEAF\\src plus tests\\stub\\Debug.h. Two binaries with the same hash and the same
+changes) and a SHA-256 over every *.h / *.cpp in LEAF\\src plus tests\\stub\\Debug.h. Two binaries with the same hash and the same
 compiler + flags compute the same bits (the parity rule); tests/replay_lrec prints both stamps side by side.
+
+Since 2026-12-04 the hash covers only the files git TRACKS (a private, untracked src\\ModConfigMenu.h is never part of it) and reads
+each with CRLF turned into LF, so one commit gives one hash in a CRLF checkout and in an LF one. The release checks recompute
+this hash from git at the stamped commit. Without git (a build from the source zip) it falls back to every *.h / *.cpp in src.
 """
 import hashlib
 import os
@@ -12,26 +16,36 @@ import subprocess
 import sys
 
 
+def tracked(leaf):
+    """The names of LEAF\\src's top-level files that git tracks, or None without git."""
+    try:
+        out = subprocess.check_output(["git", "-C", leaf, "ls-files", "--", "src"], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return None
+    names = [p[len("src/"):] for p in out.splitlines() if p.startswith("src/") and "/" not in p[len("src/"):]]
+    return names or None
+
+
 def src_hash(leaf):
-    h = hashlib.sha256()
-    files = []
     src = os.path.join(leaf, "src")
-    for name in sorted(os.listdir(src)):
-        p = os.path.join(src, name)
-        if os.path.isfile(p) and name.lower().endswith((".h", ".cpp")):
-            files.append(p)
+    names = tracked(leaf)
+    if names is None:
+        names = [n for n in os.listdir(src) if os.path.isfile(os.path.join(src, n))]
+    files = [os.path.join(src, n) for n in sorted(names) if n.lower().endswith((".h", ".cpp"))]
     files.append(os.path.join(leaf, "tests", "stub", "Debug.h"))
+    h = hashlib.sha256()
     for p in files:
         h.update(os.path.basename(p).encode("utf-8") + b"\0")
         with open(p, "rb") as f:
-            h.update(f.read())
+            h.update(f.read().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
 
 def git_rev(leaf):
+    # +dirty = a change to a TRACKED file in src (an untracked private header such as ModConfigMenu.h is not part of the build's source)
     try:
         rev = subprocess.check_output(["git", "-C", leaf, "rev-parse", "--short=10", "HEAD"], text=True).strip()
-        dirty = subprocess.check_output(["git", "-C", leaf, "status", "--porcelain", "--", "src"], text=True).strip()
+        dirty = subprocess.check_output(["git", "-C", leaf, "status", "--porcelain", "--untracked-files=no", "--", "src"], text=True).strip()
         return rev + ("+dirty" if dirty else "")
     except Exception:
         return "unknown"

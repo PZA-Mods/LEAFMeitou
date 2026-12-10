@@ -6,6 +6,7 @@
 meitou.win.title = LEAF - Loose Ends Attachment Framework
 meitou.tab.help = ?
 meitou.help.main = 主页\n活力：一个设置决定一切摆动的活跃程度，从平静到夸张。\n风：游戏自身的风吹动珠串和披风的强度，从关到强。\n风暴之风：沙暴和尘暴中额外的风，因为游戏自身的风在那里只是微风。\n珠串：LEAF 所有物理效果的总开关。\n重读设置：手动编辑 LEAF.ini 之后重新读取（先读 RE_Kenshi 版 LEAF 自己的 LEAF.ini（如已安装），再在其上叠加本模组的 LEAF.ini）。
+meitou.help.spedup = 加速时的物理（设置 > 模组 > LEAF）\n游戏加速时，LEAF 会停止它的全部物理（布料、披风、珠串、头发、胸部、臀部、尾巴、绳索、武器飘带），开销也随之消失：衣物保持 Kenshi 原本的样子，绳索静止下垂，恢复正常速度后一切重新摆动。Off above 1x：只要快于正常速度就关闭。Off above 1.5x（默认）：在 2x、3x 和 5x 时关闭。Off above 2x：在 3x 和 5x 时关闭。Keep on：始终摆动。
 meitou.help.clothon = 布料作用于(Meitou 的 设置 > 模组 > LEAF)\n你的角色:只有你自己小队的布料会动,最省性能,也是默认选项。附近所有人:NPC 的外套和披风也会动,但同一时间最多只有离镜头最近的 6 名穿戴者,优先你的小队,因此开销有上限。
 meitou.help.tips = 小提示\n把鼠标悬停在任何按钮上即可查看它的作用。Shift+O 打开或关闭此窗口（在文本框中输入时无效）。- 按钮把窗口缩成一个小 LEAF 按钮：拖动它可以移动，在它上面滚动鼠标滚轮可调整透明度，单击它或按 Shift+O 可恢复完整窗口。你在这里的所有更改都会保存：开关同时显示在 Meitou 的 设置 > 模组 页面上，其余保存在本模组的 LEAF.ini 中。
 meitou.packs.wait = 已保存；背包自身的摆动将在之后的 LEAF for Meitou 中加入。
