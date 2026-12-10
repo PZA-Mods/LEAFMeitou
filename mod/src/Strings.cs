@@ -80,6 +80,8 @@ public static partial class Strings
         public const string HairBangsHint = "How loose front bangs are compared to the rest of the hair (0 = stiff/pinned, 0.50 = default, 1 = same as back). Applies live.";
         public const string HairDragLabel = "Hair damping";
         public const string HairDragHint = "Air-drag multiplier for hair (1.0 = default; higher settles faster and stays tamer, lower feels floatier). Applies live.";
+        public const string HairCurveUpgradeLabel = "Hair curve & sleep upgrade";
+        public const string HairCurveUpgradeHint = "Preserves sculpted hair curves while swinging (parallel-transport XPBD) and sleeps idle hair to save CPU. On by default; turn off to compare with the classic solver. Applies live.";
         public const string GluteHint = "The buttocks get a gentle spring, the way the chest does. Off by default. Bouncy: livelier than Loose, still natural. Extra Boing: a much bouncier, more cartoonish wobble. Applies after re-equipping or loading. Snug clothes over the hips follow it; plate stays rigid.";
         public const string AutoTailsLabel = "Auto-tails";
         public const string AutoTailsHint = "Race bodies with a rigid tail get bones for it, so the tail swings. Off by default. Applies after re-equipping or loading.";

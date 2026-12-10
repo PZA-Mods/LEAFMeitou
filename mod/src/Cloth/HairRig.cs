@@ -22,19 +22,22 @@ public static class HairConfig
     public static readonly string[] Presets = [Off, Subtle, Natural, Lively];
     static volatile string s_preset = Off;
     static volatile bool s_beards = true;
+    static volatile bool s_curveUpgrade = true;
     static float s_cohesion = 0.35f, s_bangs = 0.50f, s_dragMul = 1.0f;
     public static string Preset => s_preset;
     public static bool On => s_preset != Off;
     public static bool Beards => s_beards;
+    public static bool CurveUpgrade => s_curveUpgrade;
     public static float Cohesion => Volatile.Read(ref s_cohesion);
     public static float Bangs => Volatile.Read(ref s_bangs);
     public static float DragMul => Volatile.Read(ref s_dragMul);
 
     /// <summary>Copied from the Settings page once a frame on the render thread (HostPatches).</summary>
-    public static void Set(string? preset, bool beards, float cohesion = 0.35f, float bangs = 0.50f, float dragMul = 1.0f)
+    public static void Set(string? preset, bool beards, float cohesion = 0.35f, float bangs = 0.50f, float dragMul = 1.0f, bool curveUpgrade = true)
     {
         s_preset = preset is Subtle or Natural or Lively ? preset : Off;
         s_beards = beards;
+        s_curveUpgrade = curveUpgrade;
         Volatile.Write(ref s_cohesion, float.IsFinite(cohesion) ? Math.Clamp(cohesion, 0f, 1f) : 0.35f);
         Volatile.Write(ref s_bangs, float.IsFinite(bangs) ? Math.Clamp(bangs, 0f, 1f) : 0.50f);
         Volatile.Write(ref s_dragMul, float.IsFinite(dragMul) ? Math.Clamp(dragMul, 0.5f, 2.0f) : 1.0f);
@@ -278,7 +281,8 @@ public sealed class HairChar
     public HairChar(object asset, BeadSegment seg, HairRigData d)
     {
         Asset = asset; _seg = seg; _d = d;
-        _sim = new HairSim(d.Plan, HairConfig.Preset, HairConfig.Cohesion, HairConfig.Bangs, HairConfig.DragMul);
+        _sim = new HairSim(d.Plan, HairConfig.Preset, HairConfig.Cohesion, HairConfig.Bangs, HairConfig.DragMul,
+            HairConfig.CurveUpgrade ? 0.35f : 0f, HairConfig.CurveUpgrade);
         int n = d.Plan.Bones.Length;
         _tgM = new Vector3[n]; _tgS = new Vector3[n]; _pm = new Vector3[n]; _anchor = new Matrix4x4[n];
         _caps = new HairCap[d.Colliders.Length];
@@ -321,8 +325,9 @@ public sealed class HairChar
 
     public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, object? state = null)
     {
-        if (HairConfig.On && (_sim.Preset != HairConfig.Preset || _sim.Cohesion != HairConfig.Cohesion || _sim.Bangs != HairConfig.Bangs || _sim.DragMul != HairConfig.DragMul))
-            _sim.ApplyFeel(HairConfig.Preset, HairConfig.Cohesion, HairConfig.Bangs, HairConfig.DragMul);   // 0.6.13 / 0.6.15: live preset & tuning
+        if (HairConfig.On && (_sim.Preset != HairConfig.Preset || _sim.Cohesion != HairConfig.Cohesion || _sim.Bangs != HairConfig.Bangs || _sim.DragMul != HairConfig.DragMul || _sim.AutoSleep != HairConfig.CurveUpgrade))
+            _sim.ApplyFeel(HairConfig.Preset, HairConfig.Cohesion, HairConfig.Bangs, HairConfig.DragMul,
+                HairConfig.CurveUpgrade ? 0.35f : 0f, HairConfig.CurveUpgrade);   // 0.6.13 / 0.6.15: live preset & tuning
         int n = _d.Plan.Bones.Length, b0 = _seg.Base;
         if (bones.Length < b0 + n || (uint)_d.Head >= (uint)bones.Length) { Interlocked.Increment(ref Faults); return; }
         if (!Anchors(bones)) { Interlocked.Increment(ref Faults); return; }

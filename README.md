@@ -1,4 +1,4 @@
-# LEAF on Meitou (beta 0.6.16)
+# LEAF on Meitou (beta 0.6.18)
 
 **LEAF, the Loose Ends Attachment Framework**, makes loose coats, capes, cloaks, ponchos, backpacks and the free-hanging tails of headbands
 move with real physics in Meitou: they swing when you start, stop and turn, lift when you run, and move with the game's wind and sand

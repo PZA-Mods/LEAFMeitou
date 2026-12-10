@@ -74,6 +74,9 @@ public sealed class LeafSettings
     [Setting(Strings.En.HairDragLabel, Hint = Strings.En.HairDragHint, Min = 0.5, Max = 2.0, Step = 0.05, SubGroup = Strings.En.HairTuneGroup)]
     public float HairDrag { get; set; } = 1.0f;
 
+    [Setting(Strings.En.HairCurveUpgradeLabel, Hint = Strings.En.HairCurveUpgradeHint, SubGroup = Strings.En.HairTuneGroup)]
+    public bool HairCurveUpgrade { get; set; } = true;
+
     /// <summary>Auto-tails: a race body's rigid tail found by its shape gets bones of its own and swings (the body-chains "tail" spring). Default
     /// Off. A body's own Sway_ chains or a leaf.json "chains" rule win. Applies to looks built after the change.</summary>
     [Setting(Strings.En.AutoTailsLabel, Hint = Strings.En.AutoTailsHint)]

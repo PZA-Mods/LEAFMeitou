@@ -522,6 +522,12 @@ public static class HairBuild
         }
         if (headSkin.Count < 16) return ([.. skin], [], "under 16 head skin points");
         var cols = new List<HairCollider>();
+        // 0.6.17 (a player with "Add Shek Hair": long hair jittered "stuck between the spikes and the body"): the skull and jaw are fitted to
+        // head skin within HeadReach of the Head bone. A Shek's horns and spine spikes are skinned to the Head bone (5.7-6.5 units out, up to
+        // 1,239 points behind the head), so the box stretched over them and the skull came out r 2.6, centred 1.8 behind the head, and pushed
+        // the hair hanging there. Every human head skin point lies within 2.08 units, so a human's spheres do not change.
+        var fit = headSkin.Where(p => Vector3.Distance(p, bind[head]) <= HeadReach).ToList();
+        if (fit.Count >= 16) headSkin = fit;
         // skull: the head skin above the Head bone's bind height; centre = the box centre, radius = the median distance (x 0.95: hair rests on it)
         var top = headSkin.Where(p => p.Y >= bind[head].Y).ToList();
         if (top.Count < 8) top = headSkin;
@@ -537,6 +543,10 @@ public static class HairBuild
         foreach (var col in cols) if (!Finite(col.A) || !Finite(col.B) || !(col.R > 0.05f) || !float.IsFinite(col.R)) return ([.. skin], [], "a collider is not finite");
         return ([.. skin], [.. cols], "");
     }
+
+    /// <summary>Head skin past this distance from the Head bone (model units, 10 = 1 m) is not skull: horns, spikes, a crest. A human's farthest
+    /// head skin point is 2.08 (human_male / human_female); a Shek's horns reach 6.5.</summary>
+    public const float HeadReach = 2.2f;
 
     static (Vector3 C, float R) SphereOf(List<Vector3> p)
     {

@@ -57,10 +57,11 @@ public sealed class HairSim
     public const float WindShare = 0.6f;           // hair takes this much of the capes' push (thinner, held by its shape)
 
     readonly int _n;
-    readonly int[] _strandOf, _prevIdx;            // per particle: its strand, the particle before it (-1: a root)
+    readonly int[] _strandOf, _prevIdx, _depth;    // per particle: its strand, the particle before it (-1: a root), depth from root
     readonly float[] _len, _rate, _cosCone, _sinCone;
     readonly float[][] _floor;                      // [particle][collider]
-    readonly Vector3[] _x, _xp, _t0, _t1, _ts, _disp;   // position, previous, targets, neighbor-cohesion scratch
+    readonly Vector3[] _x, _xp, _t0, _t1, _ts, _disp, _bendLambda;   // position, previous, targets, cohesion scratch, XPBD bend lambda
+    readonly Quaternion[] _frame;                   // parallel-transported rest-curvature frame per particle
     readonly int[] _nbrA, _nbrB;                         // adjacent-sector neighbor particle indices (-1: none), for cohesion
     readonly HairFeel[] _feel;
     readonly float[] _gscale, _windW;
@@ -71,18 +72,24 @@ public sealed class HairSim
     float _dtAvg; int _subN;    // the frame time's running mean and the substeps a frame it holds (changed only past a margin)
     bool _ready, _capsKnown;
     HairCap[] _c0 = [], _cs = [];   // the colliders at the last frame / this substep (moved through the frame with the roots)
-    Vector3 _up = Vector3.UnitY, _wind;
+    Vector3 _up = Vector3.UnitY, _prevUp = Vector3.UnitY, _wind;
+    float _quietSeconds;
 
-    public long Steps, Substeps, Dropped, ConeCaps, Pushes, Resets, NonFinite, SpeedCaps, WindCaps;
+    public const float SleepDelay = 0.25f;         // seconds of near-zero motion before idle hair sleeps
+    public const float SleepSpeedSq = 1e-3f;       // (model units/s)^2 threshold for particle quietness
+    public bool Awake { get; private set; } = true;
+    public long Steps, Substeps, Dropped, ConeCaps, Pushes, Resets, NonFinite, SpeedCaps, WindCaps, SleepFrames;
     public int Count => _n;
     public ReadOnlySpan<Vector3> Positions => _x;
 
-    public HairSim(HairPlan plan, string preset = "Natural", float cohesion = 0.35f, float bangs = 0.50f, float dragMul = 1.0f)
+    public HairSim(HairPlan plan, string preset = "Natural", float cohesion = 0.35f, float bangs = 0.50f, float dragMul = 1.0f, float curvature = 0.35f, bool autoSleep = true)
     {
         _n = plan.Bones.Length;
-        _strandOf = new int[_n]; _prevIdx = new int[_n];
+        _strandOf = new int[_n]; _prevIdx = new int[_n]; _depth = new int[_n];
         _len = new float[_n]; _rate = new float[_n]; _cosCone = new float[_n]; _sinCone = new float[_n];
-        _x = new Vector3[_n]; _xp = new Vector3[_n]; _t0 = new Vector3[_n]; _t1 = new Vector3[_n]; _ts = new Vector3[_n]; _disp = new Vector3[_n];
+        _x = new Vector3[_n]; _xp = new Vector3[_n]; _t0 = new Vector3[_n]; _t1 = new Vector3[_n]; _ts = new Vector3[_n];
+        _disp = new Vector3[_n]; _bendLambda = new Vector3[_n]; _frame = new Quaternion[_n];
+        Array.Fill(_frame, Quaternion.Identity);
         _nbrA = new int[_n]; _nbrB = new int[_n]; Array.Fill(_nbrA, -1); Array.Fill(_nbrB, -1);
         _feel = new HairFeel[plan.Strands.Length]; _gscale = new float[_n]; _windW = new float[_n]; _touch = new float[_n];
         _floor = new float[_n][];
@@ -98,6 +105,7 @@ public sealed class HairSim
                 if ((uint)i >= (uint)_n) continue;
                 _strandOf[i] = s;
                 _prevIdx[i] = k == 0 ? -1 : i - 1;
+                _depth[i] = k;
                 float u = st.Count > 1 ? k / (float)(st.Count - 1) : 0;
                 _len[i] = k == 0 ? 0 : Vector3.Distance(plan.Bones[i].Bind, plan.Bones[i - 1].Bind);
                 _windW[i] = MathF.Sqrt(u) * (plan.Class == HairClass.Beard ? 0.3f : 1f);
@@ -134,7 +142,7 @@ public sealed class HairSim
                 _nbrB[i] = MatchNeighbor(sr, si);
             }
         }
-        ApplyFeel(preset, cohesion, bangs, dragMul);
+        ApplyFeel(preset, cohesion, bangs, dragMul, curvature, autoSleep);
         for (int i = 0; i < _n; i++)
         {
             var rc = i < plan.RestClear.Length ? plan.RestClear[i] : [];
@@ -149,15 +157,22 @@ public sealed class HairSim
     public float Cohesion { get; private set; }
     public float Bangs { get; private set; }
     public float DragMul { get; private set; } = 1f;
+    /// <summary>Parallel-transported XPBD rest-curvature strength (0 = off, 1 = strong sculpted curve retention while swinging).</summary>
+    public float Curvature { get; private set; } = 0.35f;
+    /// <summary>Whether idle hair sleeps after SleepDelay seconds of quietness.</summary>
+    public bool AutoSleep { get; private set; } = true;
 
-    /// <summary>The strands' feel (rates, cones, gravity, bangs damping, drag, cohesion) for a preset + live tuning. 0.6.13 / 0.6.15: called
+    /// <summary>The strands' feel (rates, cones, gravity, bangs damping, drag, cohesion, curvature, auto-sleep) for a preset + live tuning. 0.6.13 / 0.6.15: called
     /// again when any setting changes, so new tuning reaches the hair already running. Particles keep their places and speeds: no pop.</summary>
-    public void ApplyFeel(string preset, float cohesion = 0.35f, float bangs = 0.50f, float dragMul = 1.0f)
+    public void ApplyFeel(string preset, float cohesion = 0.35f, float bangs = 0.50f, float dragMul = 1.0f, float curvature = 0.35f, bool autoSleep = true)
     {
         Preset = preset;
         Cohesion = float.IsFinite(cohesion) ? Math.Clamp(cohesion, 0f, 1f) : 0.35f;
         Bangs = float.IsFinite(bangs) ? Math.Clamp(bangs, 0f, 1f) : 0.50f;
         DragMul = float.IsFinite(dragMul) ? Math.Clamp(dragMul, 0.5f, 2.0f) : 1.0f;
+        Curvature = float.IsFinite(curvature) ? Math.Clamp(curvature, 0f, 1f) : 0.35f;
+        AutoSleep = autoSleep;
+        Awake = true; _quietSeconds = 0f;
         var plan = _plan;
         for (int s = 0; s < plan.Strands.Length; s++)
         {
@@ -197,7 +212,10 @@ public sealed class HairSim
     {
         for (int i = 0; i < _n; i++) { var t = i < targets.Length ? targets[i] : Vector3.Zero; _x[i] = _xp[i] = _t0[i] = _t1[i] = t; }
         Array.Clear(_touch, 0, _n);
+        Array.Clear(_bendLambda, 0, _n);
+        Array.Fill(_frame, Quaternion.Identity);
         _ready = true; _capsKnown = false;
+        Awake = true; _quietSeconds = 0f;
         Resets++;
     }
 
@@ -222,8 +240,23 @@ public sealed class HairSim
         // a teleport (a load, a fast travel): start again on the targets
         for (int i = 0; i < _n; i++)
             if (_prevIdx[i] < 0 && Vector3.DistanceSquared(targets[i], _t1[i]) > Teleport * Teleport) { Reset(targets); return 0; }
-        for (int i = 0; i < _n; i++) { _t0[i] = _t1[i]; _t1[i] = targets[i]; }
+        bool moved = Vector3.DistanceSquared(_up, _prevUp) > 1e-6f || _wind.LengthSquared() > 1e-6f || _c0.Length != caps.Length || !_capsKnown;
+        _prevUp = _up;
+        for (int i = 0; i < _n; i++)
+        {
+            _t0[i] = _t1[i]; _t1[i] = targets[i];
+            if (!moved && Vector3.DistanceSquared(_t0[i], _t1[i]) > 1e-8f) moved = true;
+        }
+        if (!moved)
+        {
+            for (int c = 0; c < caps.Length; c++)
+                if (Vector3.DistanceSquared(caps[c].A, _c0[c].A) > 1e-8f || Vector3.DistanceSquared(caps[c].B, _c0[c].B) > 1e-8f || MathF.Abs(caps[c].R - _c0[c].R) > 1e-5f)
+                { moved = true; break; }
+        }
         if (!(dt > 0) || !float.IsFinite(dt)) { HoldRoots(); KeepCaps(caps); return 0; }   // 0.6.10b: the colliders are where the head is now, too
+        if (AutoSleep && !Awake && !moved) { SleepFrames++; return 0; }
+        Awake = true;
+        if (moved) _quietSeconds = 0f;
         // Frame-exact steps (2026-12-06, the user's clip "not smooth at all"): every frame runs its own time in equal substeps of at most 1/Hz.
         // The fixed 120 Hz grid gave some frames no substep (the strands dragged stiffly by the lengths) and the next ones two or three: a
         // jump in shape at every frame rate, worse at 144 fps than at 60. More than MaxSub substeps' worth of time is dropped (counted).
@@ -257,6 +290,24 @@ public sealed class HairSim
         caps.CopyTo(_c0);
         for (int i = 0; i < _n; i++)
             if (!Finite(_x[i])) { NonFinite++; Reset(targets); break; }
+        // Quiet-time auto-sleep: skip solving idle hair when head, colliders, wind, and particles are all at rest.
+        if (AutoSleep && !moved && _up.Y > 0.999f)
+        {
+            float invH2 = 1f / (_h * _h);
+            bool quiet = true;
+            for (int i = 0; i < _n; i++)
+            {
+                if (_prevIdx[i] < 0) continue;
+                if (Vector3.DistanceSquared(_x[i], _xp[i]) * invH2 > SleepSpeedSq || _touch[i] > 0f)
+                { quiet = false; break; }
+            }
+            if (quiet)
+            {
+                _quietSeconds += run;
+                if (_quietSeconds >= SleepDelay) Awake = false;
+            }
+            else _quietSeconds = 0f;
+        }
         return sub;
     }
 
@@ -339,11 +390,42 @@ public sealed class HairSim
             if (p >= 0) t = MathF.Max(t, _touch[p]);   // parents come first: a touched point frees the cones below it on its strand
             _touch[i] = t;
         }
+        Array.Clear(_bendLambda, 0, _n);
         for (int it = 0; it < Iter; it++)
         {
+            if (Curvature > 1e-4f) CurvaturePass(h);
             Cones();
             Collide(caps);
             Lengths();
+        }
+    }
+
+    /// <summary>Parallel-transported XPBD rest-curvature pass: transports each parent link's actual deflection
+    /// into its child's rest edge so wavy/curly/ponytail strands preserve their sculpted curve even while swinging,
+    /// while softening progressively toward the tips (1 + depth^2) and introducing zero drift at rest.</summary>
+    void CurvaturePass(float h)
+    {
+        float invH2 = 1f / (h * h);
+        float baseCompliance = 0.002f + (1f - Curvature) * 0.04f;
+        for (int i = 0; i < _n; i++)
+        {
+            int p = _prevIdx[i];
+            if (p < 0) { _frame[i] = Quaternion.Identity; continue; }
+            var restEdge = _ts[i] - _ts[p];
+            var curEdge = _x[i] - _x[p];
+            var transported = Vector3.Transform(restEdge, _frame[p]);
+            _frame[i] = Quaternion.Normalize(FromTo(transported, curEdge) * _frame[p]);
+
+            // Only apply bend curvature on child links below the root link so the root stays free to swing.
+            if (_prevIdx[p] < 0 || _touch[i] > 0f) continue;
+
+            float alpha = baseCompliance * (1f + _depth[i] * _depth[i]) * invH2;
+            const float wI = 1f, wP = 0.25f;
+            var c = curEdge - transported;
+            var dl = (-c - alpha * _bendLambda[i]) / (wI + wP + alpha);
+            _bendLambda[i] += dl;
+            _x[i] += wI * dl;
+            _x[p] -= wP * dl;
         }
     }
 
