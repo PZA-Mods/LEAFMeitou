@@ -240,28 +240,105 @@ public static unsafe class LeafLive
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "GetPrivateProfileSectionW")]
     static extern uint GetPrivateProfileSection(string section, char[] buf, uint size, string file);
 
-    static bool SetIni(string file, string section, string key, string value) => WritePrivateProfileString(section, key, value, file);
+    static bool SetIni(string file, string section, string key, string value)
+    {
+        if (OperatingSystem.IsWindows()) return WritePrivateProfileString(section, key, value, file);
+        try
+        {
+            var lines = File.Exists(file) ? new List<string>(File.ReadAllLines(file, Encoding.UTF8)) : new List<string>();
+            int secStart = -1, secEnd = lines.Count;
+            bool replaced = false;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string t = lines[i].Trim();
+                if (t.Length >= 2 && t[0] == '[' && t[^1] == ']')
+                {
+                    if (secStart >= 0) { secEnd = i; break; }
+                    if (string.Equals(t[1..^1].Trim(), section, StringComparison.OrdinalIgnoreCase)) secStart = i;
+                    continue;
+                }
+                if (secStart >= 0 && t.Length > 0 && t[0] != ';' && t[0] != '#')
+                {
+                    int eq = t.IndexOf('=');
+                    if (eq > 0 && string.Equals(t[..eq].Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        lines[i] = key + "=" + value;
+                        replaced = true;
+                        break;
+                    }
+                }
+            }
+            if (!replaced)
+            {
+                if (secStart < 0)
+                {
+                    lines.Add("[" + section + "]");
+                    lines.Add(key + "=" + value);
+                }
+                else
+                {
+                    lines.Insert(secEnd, key + "=" + value);
+                }
+            }
+            File.WriteAllLines(file, lines, new UTF8Encoding(false));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     const string Missing = "\u0001missing";
 
     static string? GetIni(string file, string section, string key)
     {
-        var buf = new char[512];
-        uint n = GetPrivateProfileString(section, key, Missing, buf, (uint)buf.Length, file);
-        var s = new string(buf, 0, (int)n);
-        return s == Missing ? null : s;
+        if (OperatingSystem.IsWindows())
+        {
+            var buf = new char[512];
+            uint n = GetPrivateProfileString(section, key, Missing, buf, (uint)buf.Length, file);
+            var s = new string(buf, 0, (int)n);
+            return s == Missing ? null : s;
+        }
+        foreach (var (k, v) in Section(file, section))
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) return v;
+        return null;
     }
 
     static List<(string, string)> Section(string file, string section)
     {
-        var buf = new char[1 << 16];
-        uint n = GetPrivateProfileSection(section, buf, (uint)buf.Length, file);
-        var list = new List<(string, string)>();
-        foreach (var line in new string(buf, 0, (int)n).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        if (OperatingSystem.IsWindows())
         {
-            int eq = line.IndexOf('=');
-            if (eq > 0 && line[0] != ';') list.Add((line[..eq].Trim(), line[(eq + 1)..].Trim()));
+            var buf = new char[1 << 16];
+            uint n = GetPrivateProfileSection(section, buf, (uint)buf.Length, file);
+            var list = new List<(string, string)>();
+            foreach (var line in new string(buf, 0, (int)n).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0 && line[0] != ';') list.Add((line[..eq].Trim(), line[(eq + 1)..].Trim()));
+            }
+            return list;
         }
-        return list;
+        var res = new List<(string, string)>();
+        if (!File.Exists(file)) return res;
+        try
+        {
+            bool inSec = false;
+            foreach (var raw in File.ReadAllLines(file, Encoding.UTF8))
+            {
+                string t = raw.Trim();
+                if (t.Length == 0 || t[0] == ';' || t[0] == '#') continue;
+                if (t.Length >= 2 && t[0] == '[' && t[^1] == ']')
+                {
+                    inSec = string.Equals(t[1..^1].Trim(), section, StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                if (!inSec) continue;
+                int eq = t.IndexOf('=');
+                if (eq > 0) res.Add((t[..eq].Trim(), t[(eq + 1)..].Trim()));
+            }
+        }
+        catch { }
+        return res;
     }
 }
