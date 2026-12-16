@@ -82,6 +82,20 @@ public sealed class LeafSettings
     [Setting(Strings.En.AutoTailsLabel, Hint = Strings.En.AutoTailsHint)]
     public bool AutoTails { get; set; }
 
+    /// <summary>Test setting (body part, step 1): the painted briefs of the human male body are taken off its copy (NudeBody.cs). Default Off. Applies to looks built after the change.</summary>
+    [Setting(Strings.En.NudeTestLabel, Hint = Strings.En.NudeTestHint)]
+    public bool NudeTest { get; set; }
+
+    /// <summary>Test setting (body part, step 2): a physics body part on the human male, with nothing worn over the crotch (BodyPart.cs).
+    /// Default Off. Implies the bare body. Applies to looks built after the change.</summary>
+    [Setting(Strings.En.BodyPartLabel, Hint = Strings.En.BodyPartHint, Options = ["Off", "Small", "Medium", "Large"])]
+    public string BodyPart { get; set; } = "Off";
+
+    /// <summary>Censor for the body part (user 2026-12-12, "like Rust"): Pixel block (default) draws the part as a block of pixels that moves
+    /// with it; the part shows uncensored only once the player sets this Off. Applies to looks built after the change.</summary>
+    [Setting(Strings.En.CensorLabel, Hint = Strings.En.CensorHint, Options = ["Pixel block", "Off"])]
+    public string Censor { get; set; } = "Pixel block";
+
     /// <summary>Backpack strap tassels as cloth (the plugin's PackStraps). Applies to looks built after the change (re-equip the pack).</summary>
     [Setting(Strings.En.BackpackTasselsLabel, Hint = Strings.En.BackpackTasselsHint)]
     public bool BackpackTassels { get; set; } = true;

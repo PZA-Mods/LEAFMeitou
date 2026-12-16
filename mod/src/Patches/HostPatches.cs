@@ -49,7 +49,7 @@ public static class HostPatches
             TitleWind.Update(TitleCameraForward(__instance));   // the title's 20 mph wind, screen-right (user 2026-11-17)
             TitleWind.Tick();   // the title 5 s line
             Interlocked.Increment(ref TitleFills);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("title fill prefix", e); }
@@ -82,6 +82,23 @@ public static class HostPatches
 
     public static int PhaseResets;
 
+    /// <summary>Multiplayer (joined game, Meitou 0.27.1 nightlies): GameHost.Session is a replica, not a WorldSession. Since the multiplayer
+    /// pass (2026-12-13) the fills read the replica's own view (SessionView: its shown tick, alpha, clock and snapshot), so cloth, hair, beads
+    /// and ropes run for every player, each on their own screen. True while joined; the log says it once per join, again after a WorldSession
+    /// was back.</summary>
+    public static volatile bool Joined;
+    static bool s_joinedNoted;
+
+    static void NoteJoined(object? rawSession)
+    {
+        if (rawSession is WorldSession) { Joined = false; s_joinedNoted = false; return; }
+        if (rawSession is null) return;
+        Joined = true;
+        if (s_joinedNoted) return;
+        s_joinedNoted = true;
+        Leaf.Log(Strings.Get("log.mp"));
+    }
+
     static void FillPrefix(object __instance)
     {
         try
@@ -89,13 +106,16 @@ public static class HostPatches
             if (GameAccess.HostOf(__instance) is not { } hostObj) return;   // the fill's owner: the host (old layout) or the character feed that holds it
             __instance = hostObj;
             s_host = __instance;
-            if (GameAccess.HostSession(__instance) is WorldSession session)
+            object? rawSession = GameAccess.HostSession(__instance);
+            NoteJoined(rawSession);
+            if (SessionView.TryRead(rawSession, out var session))
             {
                 // While paused, Meitou draws every body between the last two ticks at the alpha the pause froze, a real-time value. The cloth then
                 // gets a body pose that differs run to run, and two tick-identical bench runs diverge (W5, 2026-11-15). Alpha 0 (the public
                 // SimulationClock.ResetPhase, as the duel scenario uses it) makes the drawn pose a tick's own snapshot: the same in every run.
                 // Visible cost: on pausing, characters settle back by under one tick (1/30 s).
-                if (session.Simulation.IsPaused && session.SimulationAlpha != 0)
+                // only the game's own world (multiplayer pass): a replica's alpha is its own interpolation, not ours to reset
+                if (session.World && session.Simulation.IsPaused && session.SimulationAlpha != 0)
                 {
                     session.Simulation.ResetPhase();
                     Interlocked.Increment(ref PhaseResets);
@@ -107,7 +127,7 @@ public static class HostPatches
                 Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
             }
             if (!s_registered && GameAccess.HostDevConsoleHost(__instance) is { } dch && GameAccess.ConsoleHostRegistered(dch)) Register(dch);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("draw-list fill prefix", e); }
@@ -126,8 +146,9 @@ public static class HostPatches
             if (s_registered) return;
             if (GameAccess.ConsoleHostConsole(devConsoleHost) is not DevConsole con) return;
             con.Register(new ConsoleCommand(LeafDump.Name, LeafDump.Usage, LeafDump.Help, (args, c) => LeafDump.Run(args, c)));
+            con.Register(new ConsoleCommand(LeafConsole.Name, LeafConsole.Usage, LeafConsole.Help, (args, c) => { foreach (var line in LeafConsole.Run(args).Split('\n')) c.Print(line); }));   // help / status (multiplayer admin pass)
             s_registered = true;
-            Leaf.Log(Strings.Format("log.console", LeafDump.Name));
+            Leaf.Log(Strings.Format("log.console", LeafDump.Name + ", " + LeafConsole.Name));
         }
     }
 

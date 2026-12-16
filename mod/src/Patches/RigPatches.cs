@@ -228,7 +228,7 @@ public static class RigPatches
             // body extras (glutes, auto-tail; default Off): a body copy with LEAF's own bones, first after the body's. A body's own Sway_ chains
             // or a leaf.json "chains" rule win over auto-tail.
             BodyExtrasSpec? extras = null;
-            if (GluteConfig.On || GluteConfig.AutoTails)
+            if (GluteConfig.On || GluteConfig.AutoTails || NudeConfig.On || PartConfig.On)
             {
                 string bodyFile = rigs.FindMesh(bodyPath) ?? bodyPath;
                 bool tail = GluteConfig.AutoTails;
@@ -237,7 +237,22 @@ public static class RigPatches
                 { tail = false; Leaf.LogRule("auto-tail aside " + Path.GetFileName(bodyPath), $"LEAF auto-tail: '{Path.GetFileName(bodyPath)}' has its own Sway_ chains: they win"); }
                 if (tail && LeafJsonRules.FindChains(Path.GetFileName(bodyPath), out string? cf) is not null)
                 { tail = false; Leaf.LogRule("auto-tail aside " + Path.GetFileName(bodyPath), $"LEAF auto-tail: a leaf.json \"chains\" rule ({cf}) names '{Path.GetFileName(bodyPath)}': it wins"); }
-                if (File.Exists(bodyFile)) extras = BodyExtras.For(bodyFile, __result, GluteConfig.On, tail);
+                // the body part (test, 2026-12-12): human male only, and only while no worn mesh sits in front of the crotch (PartCover)
+                float part = 0f;
+                if (PartConfig.On && NudeBody.Applies(bodyFile))
+                {
+                    string? cover = null;
+                    foreach (var cp in c.Parts)
+                    {
+                        if (cp.Mode != AttachMode.SharedSkeleton) continue;
+                        string? wp = rigs.FindMesh(cp.Mesh);
+                        if (wp is null || string.Equals(Path.GetFileName(wp), Path.GetFileName(bodyFile), StringComparison.OrdinalIgnoreCase)) continue;
+                        if (PartCover.Covers(wp)) { cover = Path.GetFileName(wp); break; }
+                    }
+                    if (cover is null) part = PartConfig.Scale();
+                    else { Interlocked.Increment(ref PartCover.Covered); Leaf.LogRule("part covered " + cover, $"LEAF body part: '{cover}' covers the crotch: no part on looks wearing it"); }
+                }
+                if (File.Exists(bodyFile)) extras = BodyExtras.For(bodyFile, __result, GluteConfig.On, tail, part);
                 if (extras is not null && __result.BoneCount + extras.Count > Leaf.MaxBones) extras = null;
             }
             if (picked.Count == 0 && BeadProvider is null && extras is null) return;
@@ -503,13 +518,24 @@ public static class RigPatches
                 }
             }
             else ClothTable.Drop(state);
-            if (RigStore.ByRig.TryGetValue(rig, out var extX) && extX.Extras is not null && LeafLive.Current.Enabled)
-                BodyExtrasDrive.Step(state, asset, extX, GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, GameAccess.StatePosedRagdoll(state) is not null);
+            // a posed ragdoll stops the springs, unless PZA's Active Ragdoll says it is only an upright hit reaction (2026-12-10): then
+            // they keep running on the posed bones. The key lookup walks the renderer's states, so it runs only when a ragdoll is posed.
+            bool posed = GameAccess.StatePosedRagdoll(state) is not null;
+            bool activePose = posed && ActiveRagdollLink.IsActivePose(KeyOf(__instance, state));
+            bool ragdoll = ActiveRagdollLink.TreatAsRagdoll(posed, () => activePose);
+            bool gluteRuns = RigStore.ByRig.TryGetValue(rig, out var extX) && extX.Extras is not null && LeafLive.Current.Enabled;
+            if (gluteRuns)
+            {
+                if (activePose && extX!.Extras!.Glute >= 0) Interlocked.Increment(ref ActiveRagdollLink.GluteKept);
+                BodyExtrasDrive.Step(state, asset, extX!, GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, ragdoll);
+            }
 
             // the chest spring: any rig with the female chest bones (body handles; independent of the cloth)
             if (ChestConfig.On && !SpeedCut.Off && ChestRig.Of(rig) is { } chestRig)   // sped up: let go (Kenshi's own chest pose), a fresh spring at 1x
-                ChestChar.For(state, asset, chestRig)?.Step(GameAccess.StateBones(state), GameAccess.StatePrevious(state), world,
-                    GameAccess.StatePosedRagdoll(state) is not null);
+            {
+                if (activePose) Interlocked.Increment(ref ActiveRagdollLink.ChestKept);
+                ChestChar.For(state, asset, chestRig)?.Step(GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, ragdoll);
+            }
             else ChestChar.Drop(state);
 
             // body chains (2026-11-27): a body mesh's own Sway_ chains that a leaf.json "chains" rule names, every drawn frame

@@ -16,3 +16,4 @@ meitou.moving.tassels = {1}：{2} - 背带流苏，摆动 {3}
 meitou.moving.chest = {1}：胸部弹簧（{2}）
 meitou.cape.wait = 已保存；供手工绑定的披风使用，Meitou 目前还没有这类披风。
 meitou.help.colliders = 布料盖过背包和武器\n外套、披风和斗篷会覆盖在背包和背上或腰间的武器之上：在 Meitou 中两者默认开启。本页的 布料盖过背包 和 布料盖过武器 按钮，或 Meitou 的 设置 > 模组 页面，可以分别关闭。
+meitou.help.mp = 多人游戏\n在加入的游戏中，布料、头发、珠串和绳子在你自己的屏幕上运动；每位玩家看到各自的效果，不向服务器发送任何内容。所有玩家需要相同的 LEAF 文件。\n\n控制台命令（所有人可用，只读）\nleaf status：LEAF 的版本、会话、时钟，以及骨架、驱动、步数和错误。\nleaf help：命令列表。\nLEAF 没有管理员命令：它不在世界中保存任何内容。

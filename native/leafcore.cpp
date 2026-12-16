@@ -29,7 +29,11 @@
 #include "GluteRig.h"           // ABI 19: body extras (the glute region + blend, auto-tails)
 #include <stdlib.h>
 #include "leaf_fs.h"
-#ifdef _WIN32
+#if !defined(_WIN32) && defined(LEAFCORE_POSIX_INI)
+#include <Windows.h>   // native/posix/Windows.h: the profile API Settings.cpp and the two ini calls below use
+#include <mutex>
+#endif
+#if defined(_WIN32) || defined(LEAFCORE_POSIX_INI)   // POSIX: Settings.cpp built against native/posix/Windows.h (build-linux.sh)
 #include "AutoClothGame.h"
 std::string g_testLog;   // Settings.cpp logs through tests\stub\Debug.h (the sandbox's stand-in): collected, never written
 #endif
@@ -228,6 +232,13 @@ struct SettingsLock   // Settings.cpp keeps one global g_settings: one caller at
     SettingsLock() { while (InterlockedCompareExchange(&Flag(), 1, 0) != 0) Sleep(0); }
     ~SettingsLock() { InterlockedExchange(&Flag(), 0); }
 };
+#elif defined(LEAFCORE_POSIX_INI)
+struct SettingsLock   // the same one-caller-at-a-time rule on POSIX
+{
+    static std::mutex& M() { static std::mutex m; return m; }
+    SettingsLock() { M().lock(); }
+    ~SettingsLock() { M().unlock(); }
+};
 #endif
 } // namespace
 
@@ -278,7 +289,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_tuning_to_array(const leaf_tuning* t, float* a,
 LEAF_API leaf_i32 LEAF_CALL leaf_settings_from_ini(const char* iniCopyPath, leaf_i32 pack, leaf_i32 armourClass, leaf_i32 armourMaterial,
                                                    leaf_rig_params* params, leaf_tuning* tuning, float* thighRadius)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(LEAFCORE_POSIX_INI)   // POSIX: Settings.cpp built against native/posix/Windows.h (build-linux.sh)
     if (!iniCopyPath || !iniCopyPath[0]) { SetErr("leaf_settings_from_ini: no ini path"); return LEAF_E_ARG; }
     return Guard([&]() -> int {
         SettingsLock lock;   // shared with leaf_cape_params_from_ini
@@ -2235,7 +2246,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_palette_bone(const leaf_cape* c, leaf_i32 
 
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_params_from_ini(const char* iniCopyPath, leaf_i32 liveliness, leaf_cape_params* params, leaf_cape_ini* ini)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(LEAFCORE_POSIX_INI)   // POSIX: Settings.cpp built against native/posix/Windows.h (build-linux.sh)
     if (!iniCopyPath || !iniCopyPath[0] || liveliness < -1 || liveliness > 5 || (params && params->size != sizeof(leaf_cape_params)) || (ini && ini->size != sizeof(leaf_cape_ini)))
         return BadArg("leaf_cape_params_from_ini: an ini copy, liveliness -1..5, outs NULL or size set");
     return Guard([&]() -> int {

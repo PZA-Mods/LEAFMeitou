@@ -278,7 +278,7 @@ public static class LeafWindow
         b.Text["lbWind"] = t.TF("wind.label", t.T(WindKeys[wind]));
         string[] windBtn = ["Wind0", "Wind1", "WindB0", "WindB1"];
         for (int i = 0; i < 4; i++) Btn(b, windBtn[i], Mark(wind == i, t.T(WindKeys[i])), WindTips[i]);
-        b.Text["lbWindWait"] = t.T("meitou.wind.wait");
+        b.Text["lbWindWait"] = t.T("meitou.wind.wait");   // multiplayer pass (2026-12-13): cloth runs in a joined game too
         Btn(b, "Storm", t.T(s.StormWind ? "storm.on" : "storm.off"), "tip.storm");
         Btn(b, "Beads", t.T(s.Enabled ? "beads.on" : "beads.off"), "tip.beads");
         Btn(b, "Reload", t.T("btn.reload"), "tip.reload");
@@ -378,7 +378,7 @@ public static class LeafWindow
         var t = LeafUiText.S;
         return
         [
-            t.T("help.intro") + "\n\n" + t.T("meitou.help.main") + "\n\n" + t.T("meitou.help.clothon") + "\n\n" + t.T("meitou.help.spedup"),
+            t.T("help.intro") + "\n\n" + t.T("meitou.help.main") + "\n\n" + t.T("meitou.help.clothon") + "\n\n" + t.T("meitou.help.spedup") + "\n\n" + t.T("meitou.help.mp"),
             t.T("help.cape") + "\n\n" + t.T("meitou.cape.wait") + "\n\n" + t.T("help.items"),
             t.T("help.coats") + "\n\n" + t.T("meitou.help.colliders"),
             t.T("help.packs"),

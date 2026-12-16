@@ -177,6 +177,10 @@ public static class HairBuild
         }
 
         float rootBand = m.Beard ? BeardRootBand : RootBand, minStrand = m.Beard ? BeardMinStrand : MinStrand;
+        // 0.6.19 (the user: Apachii SkyHair's braids for a player): a braid built as a stack of separate links was split between strands.
+        // Each link was its own piece with its own walk and sector, so one braid hung on 2-4 strands (Hair02PeggyBraids: top links on one,
+        // bottom links on another) and came apart when they swung. Small unrooted pieces that touch are bridged into one chain first.
+        if (!m.Beard) BridgeLinks(pts, adj, body, plan);
         // 2a. pieces (union by BFS)
         var piece = new int[np]; Array.Fill(piece, -1);
         var pieceSize = new List<int>();
@@ -542,6 +546,55 @@ public static class HairBuild
             cols.Add(new HairCollider(bind[sp1], sp1, bind[neck], sp2 >= 0 ? sp2 : neck, Median(backSkin.Select(p => SegDist(p, bind[sp1], bind[neck]))) * 0.95f, 4));
         foreach (var col in cols) if (!Finite(col.A) || !Finite(col.B) || !(col.R > 0.05f) || !float.IsFinite(col.R)) return ([.. skin], [], "a collider is not finite");
         return ([.. skin], [.. cols], "");
+    }
+
+    /// <summary>Braid links: unrooted pieces at most LinkMax across whose points come within LinkGap of each other, one more above the other
+    /// than beside it, are joined by an edge, so a braid made of stacked links is one piece (one walk, one sector, one strand when long).
+    /// Long cards are never links, and side-by-side cards (a card-built cut, 0.6.16) are never joined.</summary>
+    public const float LinkGap = 0.15f, LinkMax = 1.5f;
+
+    static void BridgeLinks(IReadOnlyList<Vector3> pts, List<int>[] adj, HairBodyIn body, HairPlan plan)
+    {
+        int np = pts.Count;
+        var comp = new int[np]; Array.Fill(comp, -1);
+        var mn = new List<Vector3>(); var mx = new List<Vector3>(); var size = new List<int>();
+        var stack = new Stack<int>();
+        for (int i = 0; i < np; i++)
+        {
+            if (comp[i] >= 0) continue;
+            int id = size.Count; var lo = pts[i]; var hi = pts[i]; int n = 0;
+            comp[i] = id; stack.Push(i);
+            while (stack.Count > 0)
+            {
+                int x = stack.Pop(); n++; lo = Vector3.Min(lo, pts[x]); hi = Vector3.Max(hi, pts[x]);
+                foreach (int y in adj[x]) if (comp[y] < 0) { comp[y] = id; stack.Push(y); }
+            }
+            mn.Add(lo); mx.Add(hi); size.Add(n);
+        }
+        var skinGrid = new SkinGrid(body.Skin, RootBand);
+        var rooted = new bool[size.Count];
+        for (int i = 0; i < np; i++) if (!rooted[comp[i]] && skinGrid.Nearest(pts[i], 4f) <= RootBand) rooted[comp[i]] = true;
+        bool Link(int k) { var e = mx[k] - mn[k]; return !rooted[k] && size[k] >= MinPiece && MathF.Max(e.X, MathF.Max(e.Y, e.Z)) <= LinkMax; }
+        var grid = new Dictionary<(int, int, int), List<int>>();
+        (int, int, int) Cell(Vector3 p) => ((int)MathF.Floor(p.X / LinkGap), (int)MathF.Floor(p.Y / LinkGap), (int)MathF.Floor(p.Z / LinkGap));
+        for (int i = 0; i < np; i++) if (Link(comp[i])) { var c = Cell(pts[i]); if (!grid.TryGetValue(c, out var l)) grid[c] = l = []; l.Add(i); }
+        var joined = new HashSet<(int, int)>();
+        foreach (var (c, list) in grid)
+            foreach (int i in list)
+                for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++)
+                {
+                    if (!grid.TryGetValue((c.Item1 + dx, c.Item2 + dy, c.Item3 + dz), out var other)) continue;
+                    foreach (int j in other)
+                    {
+                        int a = comp[i], b = comp[j];
+                        if (a >= b || joined.Contains((a, b)) || Vector3.DistanceSquared(pts[i], pts[j]) > LinkGap * LinkGap) continue;
+                        // stacked (a braid's links: one under the other), not side by side (loose cards of a card-built cut, which stay apart)
+                        var ca = (mn[a] + mx[a]) * 0.5f; var cb = (mn[b] + mx[b]) * 0.5f;
+                        if (MathF.Abs(ca.Y - cb.Y) <= MathF.Sqrt((ca.X - cb.X) * (ca.X - cb.X) + (ca.Z - cb.Z) * (ca.Z - cb.Z))) continue;
+                        joined.Add((a, b)); adj[i].Add(j); adj[j].Add(i);
+                    }
+                }
+        if (joined.Count > 0) plan.Notes.Add($"braid links joined: {joined.Count}");
     }
 
     /// <summary>Head skin past this distance from the Head bone (model units, 10 = 1 m) is not skull: horns, spikes, a crest. A human's farthest

@@ -21,6 +21,8 @@ public static partial class LeafUiText
         ("meitou.help.colliders", "CLOTH OVER PACKS AND WEAPONS\nCoats, capes and cloaks ride over a worn backpack and over a weapon on the back or hip: both are on by default on Meitou. The Cloth over packs and Cloth over weapons buttons on this page, or Meitou's Settings > Mods page, switch either off."),
         ("meitou.packs.wait", "Saved now; the bag's own swing comes in a later LEAF for Meitou."),
         ("meitou.wind.wait", "Saved now; Meitou's wind reaches the cloth in a later LEAF for Meitou."),
+        ("meitou.mp", "Not available in multiplayer (joined game)."),
+        ("meitou.help.mp", "MULTIPLAYER\nIn a joined game, cloth, hair, beads and ropes move on your own screen; each player sees their own, and nothing is sent to the server. Every player needs the same LEAF files.\n\nCONSOLE COMMANDS (anyone, read-only)\nleaf status: LEAF's version, the session, the clock, and the rigs, drivers, steps and faults.\nleaf help: the list of commands.\nLEAF has no admin commands: it keeps nothing in the world to switch or clear."),
         ("meitou.moving.off", "{1}: {2} - LEAF is off for it ({3})"),
         ("meitou.moving.tassels", "{1}: {2} - strap tassels, swing {3}"),
         ("meitou.moving.chest", "{1}: chest spring ({2})"),

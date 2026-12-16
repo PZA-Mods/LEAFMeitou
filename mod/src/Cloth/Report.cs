@@ -43,7 +43,7 @@ public static class Report
         Leaf.Log(Strings.Format("log.chest_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
             (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), up, side, inn, resets, ChestChar.Held, ChestChar.Releases, ChestRig.NoChestRigs,
             ChestChar.Faults, ChestChar.NonFinite, ChestChar.Capped, ChestConfig.Preset, ChestConfig.On ? "on" : "OFF (setting)", Chest.Anomalies,
-            ChestChar.Evicted));
+            ChestChar.Evicted, Interlocked.Read(ref ActiveRagdollLink.ChestKept), ActiveRagdollLink.Found ? "found" : "not found"));
     }
 
     static long s_gluteSteps;
@@ -61,7 +61,8 @@ public static class Report
         long d = steps - s_gluteSteps; s_gluteSteps = steps;
         Leaf.Log(Strings.Format("log.glute_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
             (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), capped, GluteChar.Held, GluteChar.Releases, GluteChar.Faults, GluteChar.NonFinite,
-            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)", Glute.Anomalies, GluteChar.Evicted, GluteChar.Refused));
+            GluteConfig.Preset, GluteConfig.On ? "on" : "OFF (setting)", Glute.Anomalies, GluteChar.Evicted, GluteChar.Refused,
+            Interlocked.Read(ref ActiveRagdollLink.GluteKept), ActiveRagdollLink.Found ? "found" : "not found"));
     }
 
     static long s_sashSteps;

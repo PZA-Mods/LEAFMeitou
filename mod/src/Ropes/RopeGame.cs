@@ -172,7 +172,7 @@ public static class RopeGame
         {
             if (GameAccess.HostOf(__instance) is not { } hostObj) return;   // the host, or (Meitou 0.26.3 nightly .2) the character feed that holds it
             __instance = hostObj;
-            if (GameAccess.HostSession(__instance) is not WorldSession session) return;
+            if (!SessionView.TryRead(GameAccess.HostSession(__instance), out var session)) return;   // a WorldSession or a replica (multiplayer pass)
             s_hostRef = __instance;
             // the page's switch and cap (read here, on the render thread, once a frame)
             if (LeafMod.Settings is { } st)

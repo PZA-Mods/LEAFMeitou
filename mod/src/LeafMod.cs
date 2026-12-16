@@ -95,6 +95,7 @@ public sealed class LeafMod : IMod
         try
         {
             Leaf.SetFolders(folder);
+            log("LEAF " + Native.CoreLoader.Install(folder));   // before the first leafcore call: libleafcore.so on Linux, leafcore.dll on Windows
             LeafLive.PrepareIni();   // U6 + U2: the rigs read an ini, pinned at Liveliness Normal (the live factor goes on top)
             if (!Leaf.LoadCore()) return false;
             var missing = Game.GameAccess.Resolve();

@@ -303,7 +303,7 @@ public static class States
 
     // ------------------------------------------------------------------------------------------ host thread, once a frame
     /// <summary>The draw-list fill (render thread, before the pose workers): snapshot facts, world epoch, eye, candidates, tiers, 60 s lines.</summary>
-    public static void HostTick(object host, WorldSession session)
+    public static void HostTick(object host, in SessionView session)   // a WorldSession or a joined game's replica (multiplayer pass)
     {
         if (!Leaf.On) return;
         double now = Now();
@@ -541,7 +541,9 @@ public static class States
             i.Dead = f.Dead;
             i.Ragdoll = f.Ragdoll || GameAccess.StatePosedRagdoll(charState) is not null;
             i.Carried = f.Carried;
-            i.Carrying = f.Carrying;
+            // carrying someone does not stop anything (2026-12-12, a player: "when you pick people up your backpack straps stop moving"). The
+            // original-game plugin never fills this signal (ChainRig.cpp "they stay false"), so i.Carrying stays false here too; the rule
+            // itself stays in AttachState.h / CopyRule. There is no capsule for the carried body.
             i.Down = f.Down && !f.Dead && !f.Carried;   // Meitou's Down includes dead and carried; those have their own rules
             i.InBed = f.InBed || f.Imprisoned;          // the plugin's "in bed / prison" (SafeCharStates)
             i.OnMachine = f.Operating && !f.Moving;

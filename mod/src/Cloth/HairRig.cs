@@ -276,6 +276,7 @@ public sealed class HairChar
     readonly HairCap[] _caps;
     Vector3 _origin; bool _haveOrigin;
     double _tLast; bool _stepped;
+    HairAirflow _air;   // 0.6.21: the headwind from the character's own speed (HairAirflow)
     long _cone0, _push0, _reset0, _drop0;
 
     public HairChar(object asset, BeadSegment seg, HairRigData d)
@@ -355,9 +356,9 @@ public sealed class HairChar
         var up = Vector3.Transform(Vector3.TransformNormal(Vector3.UnitY, bones[_d.Head]), qW);
 
         // game time (paused = 0), scaled by the gate (the speed cap)
-        double t = ClothClock.GameSeconds; float dt;
-        if (!_stepped) { _sim.Reset(_tgS); dt = 0; _tLast = t; _stepped = true; }
-        else { double d = t - _tLast; _tLast = t; dt = d > 0 ? (float)d * dtScale : 0; }
+        double t = ClothClock.GameSeconds; float dt; double gd = 0;
+        if (!_stepped) { _sim.Reset(_tgS); dt = 0; _tLast = t; _stepped = true; _air.Restart(); }
+        else { double d = t - _tLast; _tLast = t; gd = d; dt = d > 0 ? (float)d * dtScale : 0; }
         // the world's wind as the capes feel it (gusts, storms, the indoor fade), world units / s^2 -> model units / s^2
         var wind = Vector3.Zero;
         if (state is not null && !ClothClock.OnTitle)
@@ -366,6 +367,8 @@ public sealed class HairChar
             if (!float.IsFinite(wind.X + wind.Y + wind.Z)) wind = Vector3.Zero;
             if (wind.LengthSquared() > 0) Interlocked.Increment(ref WindSteps);
         }
+        wind += _air.Update(at, gd);
+        HairAirflow.Lean(_tgS, _d.Plan.Strands, _air.Velocity, _d.Plan.Class == HairClass.Beard ? HairAirflow.LeanBeard : HairAirflow.LeanMax);
         _sim.Step(_tgS, _caps, dt > 0 ? dt : 0, up, wind);
         Interlocked.Increment(ref Steps);
 
@@ -399,7 +402,87 @@ public sealed class HairChar
         long now = Environment.TickCount64;
         long last = Interlocked.Read(ref s_lastLine);
         if (now - last < 5000 || Interlocked.CompareExchange(ref s_lastLine, now, last) != last) return;
-        Leaf.Log($"LEAF hair 5s: live={Live} steps={Steps} writes={Writes} holds={Holds} wind steps={WindSteps} cone caps={ConeCaps} collider pushes={Pushes} resets={Resets} " +
+        Leaf.Log($"LEAF hair 5s: live={Live} steps={Steps} writes={Writes} holds={Holds} wind steps={WindSteps} airflow steps={HairAirflow.Steps} leans={HairAirflow.Leans} airflow max={HairAirflow.Max:0} cone caps={ConeCaps} collider pushes={Pushes} resets={Resets} " +
                  $"dropped substeps={Dropped} faults={Faults} non-finite={NonFinite} made={HairRig.Made} refused={HairRig.Refused} frozen-kept={FrozenSteps} preset={HairConfig.Preset} beards={HairConfig.Beards}");
+        HairAirflow.Max = 0;   // the highest headwind push since the last line
+    }
+}
+
+
+/// <summary>0.6.21 (the user, a rider in a VehicleFramework car: "the game thinks the character is sitting on a static chair so their hair
+/// doesn't seem to move"): the air a moving character goes through pushes its hair back. LEAF gave the hair only the world's wind, so at a
+/// steady speed the head carried the hair along with nothing to push it, and a driver's hair hung as on a chair. The push is the headwind's
+/// drag, Drag x v^2 against the way it goes (model units / s^2), held under the solver's WindCap with the world wind: walking (15 units/s)
+/// about 1% of the cap, running (70) about 12%, a vehicle at 20 m/s and up the full cap. The velocity is the drawn position's change over
+/// game time, smoothed over Smooth s; a jump past Jump units in one step (a load, a fast travel) or a frame with no time leaves it as it
+/// was.</summary>
+public struct HairAirflow
+{
+    public const float Drag = 0.0037f, Smooth = 0.15f, Jump = 60f, MinSpeed = 5f;
+    /// <summary>The lean: each strand's rest shape turns about its root toward the airflow, by up to LeanMax degrees (a beard LeanBeard) at
+    /// LeanFull units/s and up, as v^2 below. A push alone bent only the last segment of a strand (the solver keeps the style: a full 1.5 g
+    /// trailed the tips 1.2 cm), so steady airflow leans the shape the hair swings to.</summary>
+    public const float LeanMax = 35f, LeanBeard = 12f, LeanFull = 200f;
+    public static long Leans;
+    public static long Steps;
+    public static float Max;
+    Vector3 _prev, _vel;
+    bool _have;
+
+    public void Restart() { _have = false; _vel = Vector3.Zero; }
+    public readonly Vector3 Velocity => _vel;
+
+    /// <summary>One frame: <paramref name="at"/> the character's position (model units, any fixed origin), <paramref name="gd"/> the game
+    /// seconds since the last frame. Returns the headwind's push (model units / s^2).</summary>
+    public Vector3 Update(Vector3 at, double gd)
+    {
+        if (!(gd > 0) || !double.IsFinite(gd) || !float.IsFinite(at.X + at.Y + at.Z)) return Push();
+        var step = at - _prev; _prev = at;
+        if (!_have) { _have = true; _vel = Vector3.Zero; return Vector3.Zero; }
+        if (!(step.Length() <= Jump)) return Push();
+        var v = step / (float)gd;
+        float a = 1f - MathF.Exp(-(float)gd / Smooth);
+        _vel += (v - _vel) * a;
+        return Push();
+    }
+
+    /// <summary>Turns every strand's targets (k >= 1) about its root toward the airflow (against <paramref name="vel"/>) by up to
+    /// <paramref name="maxDeg"/>, never past the flow's own direction. Roots stay where they are.</summary>
+    public static void Lean(Vector3[] tg, HairStrand[] strands, Vector3 vel, float maxDeg)
+    {
+        float sp = vel.Length();
+        if (!(sp > MinSpeed) || !float.IsFinite(sp)) return;
+        float k = MathF.Min(1f, sp * sp / (LeanFull * LeanFull));
+        float want = maxDeg * k * MathF.PI / 180f;
+        if (!(want > 1e-3f)) return;
+        var flow = -vel / sp;
+        bool any = false;
+        foreach (var st in strands)
+        {
+            if (st.Count < 2 || st.First < 0 || st.First + st.Count > tg.Length) continue;
+            var root = tg[st.First];
+            var along = tg[st.First + st.Count - 1] - root;
+            float len = along.Length();
+            if (!(len > 1e-4f)) continue;
+            var dir = along / len;
+            var axis = Vector3.Cross(dir, flow);
+            float s = axis.Length();
+            if (!(s > 1e-4f)) continue;   // already along the flow, or straight into it
+            float between = MathF.Atan2(s, Vector3.Dot(dir, flow));
+            var q = Quaternion.CreateFromAxisAngle(axis / s, MathF.Min(want, between));
+            for (int k2 = 1; k2 < st.Count; k2++) tg[st.First + k2] = root + Vector3.Transform(tg[st.First + k2] - root, q);
+            any = true;
+        }
+        if (any) Interlocked.Increment(ref Leans);
+    }
+
+    readonly Vector3 Push()
+    {
+        float sp = _vel.Length();
+        if (!(sp > MinSpeed) || !float.IsFinite(sp)) return Vector3.Zero;
+        float push = MathF.Min(Drag * sp * sp, HairSim.WindCap);
+        Interlocked.Increment(ref Steps);
+        if (push > Max) Max = push;
+        return -_vel / sp * push;
     }
 }

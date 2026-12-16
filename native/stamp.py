@@ -16,10 +16,22 @@ import subprocess
 import sys
 
 
+def git_cmd(leaf):
+    dot = os.path.join(leaf, ".git")
+    if os.name == "posix" and os.path.isfile(dot):
+        line = open(dot, encoding="utf-8", errors="replace").readline().strip()
+        if line.startswith("gitdir:"):
+            gd = line[7:].strip()
+            if len(gd) > 2 and gd[1] == ":":
+                gd = "/mnt/" + gd[0].lower() + gd[2:].replace("\\", "/")
+                return ["git", "-c", "core.filemode=false", "-c", "core.autocrlf=true", "--git-dir", gd, "--work-tree", leaf]
+    return ["git", "-C", leaf]
+
+
 def tracked(leaf):
     """The names of LEAF\\src's top-level files that git tracks, or None without git."""
     try:
-        out = subprocess.check_output(["git", "-C", leaf, "ls-files", "--", "src"], text=True, stderr=subprocess.DEVNULL)
+        out = subprocess.check_output(git_cmd(leaf) + ["ls-files", "--", "src"], text=True, stderr=subprocess.DEVNULL)
     except Exception:
         return None
     names = [p[len("src/"):] for p in out.splitlines() if p.startswith("src/") and "/" not in p[len("src/"):]]
@@ -44,8 +56,9 @@ def src_hash(leaf):
 def git_rev(leaf):
     # +dirty = a change to a TRACKED file in src (an untracked private header such as ModConfigMenu.h is not part of the build's source)
     try:
-        rev = subprocess.check_output(["git", "-C", leaf, "rev-parse", "--short=10", "HEAD"], text=True).strip()
-        dirty = subprocess.check_output(["git", "-C", leaf, "status", "--porcelain", "--untracked-files=no", "--", "src"], text=True).strip()
+        g = git_cmd(leaf)
+        rev = subprocess.check_output(g + ["rev-parse", "--short=10", "HEAD"], text=True).strip()
+        dirty = subprocess.check_output(g + ["status", "--porcelain", "--untracked-files=no", "--", "src"], text=True).strip()
         return rev + ("+dirty" if dirty else "")
     except Exception:
         return "unknown"

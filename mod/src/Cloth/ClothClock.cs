@@ -45,7 +45,7 @@ public static class ClothClock
         s_onTitle = false;   // as Update: a game frame
     }
 
-    public static void Update(WorldSession session)
+    public static void Update(in PZA.LEAF.Meitou.Game.SessionView session)   // a WorldSession or a joined game's replica (multiplayer pass)
     {
         var sim = session.Simulation;
         long tick = session.ShownTick;

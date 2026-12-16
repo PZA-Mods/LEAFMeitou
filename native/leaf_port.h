@@ -8,17 +8,36 @@
 // without it: only the ms counters change, never the physics) and RigCache.h's WinFs (leaf_fs.h supplies a POSIX one).
 #pragma once
 #if !defined(_MSC_VER)
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 #include <stdarg.h>
 #include <errno.h>
 
+#ifndef __cdecl
+#define __cdecl
+#endif
 #ifndef _TRUNCATE
 #define _TRUNCATE ((size_t)-1)
 #endif
-static inline int leafport_stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
-static inline int leafport_strnicmp(const char* a, const char* b, size_t n) { return strncasecmp(a, b, n); }
+static inline int leafport_stricmp(const char* a, const char* b)
+{
+    for (; *a && *b; ++a, ++b)
+    {
+        int d = tolower((unsigned char)*a) - tolower((unsigned char)*b);
+        if (d) return d;
+    }
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+static inline int leafport_strnicmp(const char* a, const char* b, size_t n)
+{
+    for (; n && *a && *b; --n, ++a, ++b)
+    {
+        int d = tolower((unsigned char)*a) - tolower((unsigned char)*b);
+        if (d) return d;
+    }
+    return n ? tolower((unsigned char)*a) - tolower((unsigned char)*b) : 0;
+}
 static inline int leafport_snprintf_s(char* buf, size_t size, size_t /*count*/, const char* fmt, ...)
 {
     va_list ap; va_start(ap, fmt); const int r = vsnprintf(buf, size, fmt, ap); va_end(ap);
@@ -27,6 +46,9 @@ static inline int leafport_snprintf_s(char* buf, size_t size, size_t /*count*/, 
 static inline int leafport_fopen_s(FILE** f, const char* name, const char* mode) { *f = fopen(name, mode); return *f ? 0 : (errno ? errno : 1); }
 static inline int leafport_strcpy_s(char* dst, size_t n, const char* src) { if (!dst || !n) return 1; strncpy(dst, src ? src : "", n - 1); dst[n - 1] = 0; return 0; }
 static inline int leafport_strncpy_s(char* dst, size_t n, const char* src, size_t /*count*/) { return leafport_strcpy_s(dst, n, src); }
+#ifdef __cplusplus
+template <size_t N> static inline int leafport_strcpy_s(char (&dst)[N], const char* src) { return leafport_strcpy_s(dst, N, src); }   // MSVC's array form (Settings.h, Settings.cpp)
+#endif
 #define _stricmp leafport_stricmp
 #define _strnicmp leafport_strnicmp
 #define _snprintf_s leafport_snprintf_s

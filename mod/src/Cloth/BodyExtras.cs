@@ -72,6 +72,8 @@ public sealed class BodyExtrasSpec
     /// <summary>The body copy's glute vertices (bind, model space): where each sits, its weight on its glute bone, its side (0 L, 1 R). The
     /// garments over them take their glute weights from these (GluteTransfer).</summary>
     public Vector3[] GlutePos = []; public float[] GluteShare = []; public byte[] GluteSide = [];
+    /// <summary>The body part (BodyPart.cs): index of LEAF_part_tip among Bones (LEAF_part_sac = +1); -1: none. Its scale and vertex count.</summary>
+    public int Part = -1; public float PartScale; public int PartVerts; public bool PartCensored;
     public required string Summary;
     public int Count => Bones.Length;
 }
@@ -84,24 +86,30 @@ public static class BodyExtras
     public static long Made, Refused, Swaps;
 
     /// <summary>The body copy for a body mesh on this rig (once per file and choice); null: nothing to add (logged once with the reasons).</summary>
-    public static BodyExtrasSpec? For(string bodyMeshFile, SkeletonRig body, bool glute, bool tail)
+    /// <param name="part">the body part's scale (PartConfig.Scale; 0: none). Human male only; the part implies the bare body.</param>
+    public static BodyExtrasSpec? For(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, float part = 0f)
     {
-        if (!glute && !tail) return null;
+        if (!(part > 0f) || !NudeBody.Applies(bodyMeshFile)) part = 0f;
+        bool nude = (NudeConfig.On || part > 0f) && NudeBody.Applies(bodyMeshFile);
+        if (!glute && !tail && !nude) return null;
         bool boing = glute && GluteConfig.Boing;   // Extra Boing: its own copy with the plateau blend (2026-12-04)
-        string key = CacheKey(bodyMeshFile, body.BoneCount, glute, tail, boing);
-        return s_cache.GetOrAdd(key, _ => new Lazy<BodyExtrasSpec?>(() => Make(bodyMeshFile, body, glute, tail, boing))).Value;
+        bool censor = part > 0f && PartConfig.Censored;
+        string key = CacheKey(bodyMeshFile, body.BoneCount, glute, tail, boing) + (nude ? "|n" : "") + (part > 0f ? "|p" + part.ToString(System.Globalization.CultureInfo.InvariantCulture) + (censor ? "c" : "") : "");
+        return s_cache.GetOrAdd(key, _ => new Lazy<BodyExtrasSpec?>(() => Make(bodyMeshFile, body, glute, tail, boing, nude, part, censor))).Value;
     }
 
     /// <summary>The body copy's cache key: a different blend (Extra Boing) is a different copy; without glutes the blend does not count.</summary>
     public static string CacheKey(string bodyMeshFile, int boneCount, bool glute, bool tail, bool boing) =>
         bodyMeshFile + "|" + boneCount + "|" + (glute ? "g" : "") + (glute && boing ? "b" : "") + (tail ? "t" : "");
 
-    static unsafe BodyExtrasSpec? Make(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, bool boing = false)
+    static unsafe BodyExtrasSpec? Make(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, bool boing = false, bool nude = false, float part = 0f, bool censor = false)
     {
         string name = Path.GetFileName(bodyMeshFile);
         try
         {
             byte[] bytes = File.ReadAllBytes(bodyMeshFile);
+            if (!glute && !tail && part <= 0f) return NudeBody.MakeOnly(name, bytes);   // the bare body alone: the body's copy with no bone of ours
+            if (!glute && !tail) return PartOnly(name, bytes, body, part, censor);   // the part (and the bare body it implies), no glute or tail
             var mesh = OgreMeshReader.Read(bytes);
             // every submesh's own vertices, in order (a body has no shared geometry; a mesh with it is refused)
             if (mesh.SharedVertexData is not null) { Refuse(name, "shared geometry"); return null; }
@@ -145,12 +153,12 @@ public static class BodyExtras
                 }
             }
             finally { foreach (var g in namePtrs) if (g.IsAllocated) g.Free(); }
-            if (rc != LeafCore.Ok) { Refuse(name, "leafcore: " + LeafCore.LastError()); return null; }
+            if (rc != LeafCore.Ok) { Refuse(name, "leafcore: " + LeafCore.LastError()); return part > 0f ? PartOnly(name, bytes, body, part, censor) : null; }
             string gWhy = Str(o.GluteWhy), tWhy = Str(o.TailWhy);
             if (o.Glute == 0 && o.Tail == 0)
             {
                 Refuse(name, (glute ? "glute: " + gWhy : "") + (glute && tail ? "; " : "") + (tail ? "tail: " + tWhy : ""));
-                return null;
+                return part > 0f ? PartOnly(name, bytes, body, part, censor) : null;
             }
             // the bones: glutes under the Pelvis, the tail under its anchor then each under the one before
             var bones = new List<(string, int, Vector3)>();
@@ -182,7 +190,11 @@ public static class BodyExtras
                 }
                 return list;
             });
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + key(glute, tail) + (boing ? "b" : "") + Version)))[..12];   // Loose / Soft / Firm: the 0.6.3 name
+            int nudeVerts = 0;
+            if (nude) { copy = NudeBody.Patch(copy, name, out nudeVerts); }
+            int pi = -1, partVerts = 0;
+            if (part > 0f) { pi = bones.Count; copy = AppendPart(copy, body, part, censor, nb, bones, out partVerts); }
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + key(glute, tail) + (boing ? "b" : "") + (nude ? "n" + NudeBody.Version : "") + PartKey(part, censor) + Version)))[..12];   // Loose / Soft / Firm: the 0.6.3 name
             Directory.CreateDirectory(Leaf.RigFilesDir);
             string path = Path.Combine(Leaf.RigFilesDir, $"{Path.GetFileNameWithoutExtension(name)}.leafbody.{hash}.mesh");
             if (!File.Exists(path) || new FileInfo(path).Length != copy.Length) { File.WriteAllBytes(path + ".tmp", copy); File.Move(path + ".tmp", path, overwrite: true); }
@@ -191,9 +203,9 @@ public static class BodyExtras
                 + (glute && tail ? "; " : "")
                 + (o.Tail != 0 ? $"a tail{(o.TailStub != 0 ? " (stub)" : "")} of {o.TailBones - 1} link(s), {o.TailVerts} vertices, {o.TailLength.ToString("0.00", inv)} long on '{body.ByHandle[o.TailAnchor]?.Name}'"
                                : tail ? "no tail (" + tWhy + ")" : "")
-                + $"; {o.Changed} vertices reweighted";
+                + $"; {o.Changed} vertices reweighted" + (nude ? $"; bare body: {nudeVerts} vertices re-sampled" : "") + (pi >= 0 ? $"; body part{(censor ? " (censored: pixel block)" : "")}: {partVerts} vertices at scale {part:0.00}" : "");
             Interlocked.Increment(ref Made);
-            Leaf.LogRule("body extras " + name + (boing ? " boing" : ""), $"LEAF body extras '{name}'{(boing ? " (Extra Boing blend)" : "")}: {summary}; {bones.Count} bone(s) after the body's {nb}; copy {Path.GetFileName(path)}");
+            Leaf.LogRule("body extras " + name + (boing ? " boing" : ""), $"LEAF body extras '{name}'{RaceTag(name)}{(boing ? " (Extra Boing blend)" : "")}: {summary}; {bones.Count} bone(s) after the body's {nb}; copy {Path.GetFileName(path)}");
             var gp = new List<Vector3>(); var gs = new List<float>(); var gd = new List<byte>();
             if (o.Glute != 0)
                 for (int v = 0; v < n; v++)
@@ -204,19 +216,59 @@ public static class BodyExtras
                         { gp.Add(new Vector3(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2])); gs.Add(x.W[k]); gd.Add((byte)(x.Bone[k] - nb)); break; }
                 }
             return new BodyExtrasSpec { BodyMesh = name, RigMeshPath = path, Bones = [.. bones], Glute = gi, Tail = ti, TailBones = o.TailBones, TailAnchor = o.TailAnchor, Summary = summary,
-                GlutePos = [.. gp], GluteShare = [.. gs], GluteSide = [.. gd] };
+                GlutePos = [.. gp], GluteShare = [.. gs], GluteSide = [.. gd], Part = pi, PartScale = pi >= 0 ? part : 0f, PartVerts = partVerts, PartCensored = pi >= 0 && censor };
         }
         catch (Exception e) { Refuse(name, e.GetType().Name + ": " + e.Message); return null; }
 
         static string key(bool g, bool t) => (g ? "g" : "") + (t ? "t" : "");
     }
 
+    static string PartKey(float part, bool censor) => part > 0f ? "p" + part.ToString(System.Globalization.CultureInfo.InvariantCulture) + (censor ? "c" : "") + "v" + PartModel.Version : "";
+
+    /// <summary>Appends the part to the copy and its two bones (LEAF_part_tip, LEAF_part_sac under Bip01 Pelvis) to the list; their handles
+    /// are nb + their index. Throws when the body has no Pelvis or the mesh layout is unknown (the caller refuses the copy).</summary>
+    static byte[] AppendPart(byte[] copy, SkeletonRig body, float part, bool censor, int nb, List<(string, int, Vector3)> bones, out int verts)
+    {
+        int pelvis = body.Handle("Bip01 Pelvis") ?? throw new InvalidDataException("no Bip01 Pelvis");
+        var g = censor ? PartModel.BuildCensored(PartModel.HumanMaleRoot, part) : PartModel.Build(PartModel.HumanMaleRoot, part);
+        int tip = nb + bones.Count;
+        if (tip + 1 > ushort.MaxValue) throw new InvalidDataException("bone handles out of range");
+        bones.Add(("LEAF_part_tip", pelvis, g.Tip));
+        bones.Add(("LEAF_part_sac", pelvis, g.Sac));
+        verts = g.Count;
+        return PartMesh.Append(copy, g, (ushort)pelvis, (ushort)tip, (ushort)(tip + 1), out _);
+    }
+
+    /// <summary>The body copy with the part and the bare body, no glute or tail.</summary>
+    static BodyExtrasSpec? PartOnly(string name, byte[] bytes, SkeletonRig body, float part, bool censor)
+    {
+        byte[] copy = NudeBody.Patch(bytes, name, out int nudeVerts);
+        var bones = new List<(string, int, Vector3)>();
+        copy = AppendPart(copy, body, part, censor, body.BoneCount, bones, out int partVerts);
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + "n" + NudeBody.Version + PartKey(part, censor) + Version)))[..12];
+        Directory.CreateDirectory(Leaf.RigFilesDir);
+        string path = Path.Combine(Leaf.RigFilesDir, $"{Path.GetFileNameWithoutExtension(name)}.leafpart.{hash}.mesh");
+        if (!File.Exists(path) || new FileInfo(path).Length != copy.Length) { File.WriteAllBytes(path + ".tmp", copy); File.Move(path + ".tmp", path, overwrite: true); }
+        Interlocked.Increment(ref Made);
+        string summary = $"body part{(censor ? " (censored: pixel block)" : "")}: {partVerts} vertices at scale {part:0.00}; bare body: {nudeVerts} vertices re-sampled";
+        Leaf.LogRule("body extras " + name + " part", $"LEAF body extras '{name}'{RaceTag(name)}: {summary}; {bones.Count} bone(s) after the body's {body.BoneCount}; copy {Path.GetFileName(path)}");
+        return new BodyExtrasSpec { BodyMesh = name, RigMeshPath = path, Bones = [.. bones], Summary = summary, Part = 0, PartScale = part, PartVerts = partVerts, PartCensored = censor };
+    }
+
     static unsafe string Str(byte* p) { int n = 0; while (n < 96 && p[n] != 0) n++; return Encoding.UTF8.GetString(p, n); }
+
+    /// <summary>The race a vanilla body mesh belongs to, for the log (2026-12-13: a user's Shek showed no glutes and the log never said
+    /// "Shek": Kenshi's Shek wear bone_male / bone_female, which leafcore before LEAF 3154b28 refused as a Skeleton robot).</summary>
+    public static string RaceTag(string bodyMesh)
+    {
+        string f = Path.GetFileName(bodyMesh ?? "");
+        return f.StartsWith("bone_", StringComparison.OrdinalIgnoreCase) ? " (Shek body)" : "";
+    }
 
     static void Refuse(string name, string why)
     {
         Interlocked.Increment(ref Refused);
-        Leaf.LogRule("body extras refused " + name, $"LEAF body extras '{name}': none ({why}); the body stays Meitou's own");
+        Leaf.LogRule("body extras refused " + name, $"LEAF body extras '{name}'{RaceTag(name)}: none ({why}); the body stays Meitou's own");
     }
 }
 
@@ -578,10 +630,12 @@ public static class BodyExtrasDrive
         if (SpeedCut.Off)
         {   // physics while sped up: the glute spring and the tail driver let go (their bones rest on the bind); fresh ones at 1x
             GluteChar.Drop(state);
+            PartChar.Drop(state);
             if (s_tails.TryGetValue(state, out _)) s_tails.Remove(state);
             return;
         }
         if (x.Glute >= 0) GluteChar.For(state, asset, ext, ext.ExtrasBase + x.Glute)?.Step(bones, previous, world, ragdoll);
+        if (x.Part >= 0) PartChar.For(state, asset, ext, ext.ExtrasBase + x.Part, x.PartScale)?.Step(bones, previous, world, ragdoll);
         if (x.Tail >= 0 && x.TailBones >= 2 && !ragdoll)
         {
             if (!s_tails.TryGetValue(state, out var drv))

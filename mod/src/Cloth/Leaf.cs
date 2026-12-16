@@ -30,7 +30,7 @@ public static class Leaf
     public static volatile string OffWhy = "";
     public static Action<string> LogSink = _ => { };
     public static string CoreVersion = "";
-    public static string ModVersion = "0.6.18";
+    public static string ModVersion = "0.6.21-bodypart.10";
 
     public static string Folder = "";        // Kenshi\mods\LEAFMeitou
     public static string KenshiDir = "";
@@ -91,6 +91,7 @@ public static class Leaf
                 return false;
             }
             Log(Strings.Format("log.core", CoreVersion));
+            if (Native.CoreLoader.Taken.Length > 0) Log("LEAF leafcore file: " + Native.CoreLoader.Taken);
             return true;
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)

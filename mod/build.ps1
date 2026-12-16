@@ -45,6 +45,12 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item (Join-Path $bin.FullName "LEAFMeitou.dll") $stage -Force
 Copy-Item (Join-Path $here "meitou.json") $stage -Force
 Copy-Item $leafcore $stage -Force
+# 2026-12-13: the Linux leafcore (libleafcore.so), built on Linux by ..\native\build-linux.sh from the same LEAF commit (LEAF_DIR);
+# Windows cannot build it, so it is staged when it is there and its stamp is checked by release_meitou.py (a release refuses without it)
+$leafcoreSo = Join-Path $native "out\libleafcore.so"
+$stagedSo = Join-Path $stage "libleafcore.so"
+if (Test-Path $leafcoreSo) { Copy-Item $leafcoreSo $stage -Force }
+else { if (Test-Path $stagedSo) { Remove-Item $stagedSo -Force }; Write-Warning "native\out\libleafcore.so not built (native/build-linux.sh on Linux): this folder is Windows-only" }
 # the whitelist (2026-11-21): LEAF's built-in leaf.json, ONE copy in LEAF\dist, ranked below every mod's own (ClothDecide.cs LeafJsonRules)
 # 2026-12-01: from LEAF_DIR when set (the LEAF checkout native\build.bat compiles leafcore from), so a release built from another
 # checkout ships its own leaf.json, not whatever the main LEAF checkout holds

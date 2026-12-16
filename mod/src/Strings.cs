@@ -85,6 +85,12 @@ public static partial class Strings
         public const string GluteHint = "The buttocks get a gentle spring, the way the chest does. Off by default. Bouncy: livelier than Loose, still natural. Extra Boing: a much bouncier, more cartoonish wobble. Applies after re-equipping or loading. Snug clothes over the hips follow it; plate stays rigid.";
         public const string AutoTailsLabel = "Auto-tails";
         public const string AutoTailsHint = "Race bodies with a rigid tail get bones for it, so the tail swings. Off by default. Applies after re-equipping or loading.";
+        public const string NudeTestLabel = "Bare body (test)";
+        public const string BodyPartLabel = "Body part (test)";
+        public const string BodyPartHint = "Test: human males get a body part with a gentle spring, shown only when nothing is worn over the crotch. Off by default; the size sets how big. Censored as a pixel block unless Censor is set Off. Also removes the painted briefs. Applies after re-equipping or loading.";
+        public const string CensorLabel = "Censor";
+        public const string CensorHint = "Pixel block (default): the body part is drawn as a block of pixels that moves with it. Off: shown uncensored. Applies after re-equipping or loading.";
+        public const string NudeTestHint = "Test: removes the painted briefs from the human male body. Off by default. Applies after re-equipping or loading.";
         public const string PackSwayLabel = "Pack sway";
         public const string PackSwayHint = "Backpacks swing and bounce as one solid piece, hanging from their straps.";
         public const string LangLabel = "Window language";
@@ -140,8 +146,8 @@ public static partial class Strings
         ["log.chest_refused"] = "LEAF chest spring refused by leafcore: {0}",
         ["log.chest_release"] = "LEAF chest spring released: ragdolled (the bones follow Meitou's own pose until the body stands)",
         ["log.leafjson_pin_bad"] = "LEAF leaf.json {0}: \"pin\" / \"wrap\": {1}",
-        ["log.glute_five"] = "LEAF glute 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10} anomalies={11} table full: gave place={12} refused={13}; a look gets its glutes when it is rigged (re-equip or load after switching on)",
-        ["log.chest_five"] = "LEAF chest 5s: running={0} steps={1} offset max={2} mean={3} caps up={4} side={5} in={6} resets={7} held(paused)={8} released={9} no-chest-rigs={10} faults={11} non-finite={12} capped={13} preset={14} {15} anomalies={16} gave place={17}",
+        ["log.glute_five"] = "LEAF glute 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10} anomalies={11} table full: gave place={12} refused={13} kept through active-ragdoll reactions={14} (API {15}); a look gets its glutes when it is rigged (re-equip or load after switching on)",
+        ["log.chest_five"] = "LEAF chest 5s: running={0} steps={1} offset max={2} mean={3} caps up={4} side={5} in={6} resets={7} held(paused)={8} released={9} no-chest-rigs={10} faults={11} non-finite={12} capped={13} preset={14} {15} anomalies={16} gave place={17} kept through active-ragdoll reactions={18} (API {19})",
         ["log.sash_spec"] = "LEAF rig: weapon sash on '{0}': {1}, {2} bones, {3} links; follows the weapon's parts {4}; hang {5}",
         ["log.sash_refused"] = "LEAF weapon sash on '{0}': none ({1})",
         ["log.sash_inject"] = "LEAF weapon sash on '{0}': {1} drawn as a skinned part ({2} bones from handle {3}); material {4}",
@@ -163,12 +169,13 @@ public static partial class Strings
         ["log.off_faults"] = "{0} driver faults",
         ["log.core"] = "leafcore: {0}",
         ["log.core_abi"] = "LEAF stays OFF: leafcore ABI {0}, this mod needs {1}",
-        ["log.core_missing"] = "LEAF stays OFF: leafcore.dll did not load ({0})",
+        ["log.core_missing"] = "LEAF stays OFF: leafcore (leafcore.dll / libleafcore.so) did not load ({0})",
         ["log.title_clock"] = "LEAF: title screen: the cloth runs on real time there (no game runs; the title draws its own characters)",
         ["log.phase_reset"] = "LEAF: paused: interpolation phase reset to 0, so the drawn pose is the last tick's own (repeatable cloth; characters settle back under 1/30 s)",
         ["log.lrec_written"] = "LEAF {0}: .lrec written: {1} ({2})",
         ["log.lrec_failed"] = "LEAF {0}: .lrec not written: {1}",
         ["log.console"] = "LEAF: console command '{0}' registered",
+        ["log.mp"] = "LEAF: multiplayer: joined game; cloth, hair, beads and ropes run on this player's own view (each player sees their own; nothing is sent to the server)",
         ["log.five"] = "LEAF 5s: wearers={0} drivers={1} steps={2} (+{3}) paused={4} (+{5}) held={6} (+{7}) pushes={8} tether={9} lift={10} non-finite={11} resets={12} refused={13} dt-clamps={14} faults={15} off={16} bad-body={17} non-finite-out={18} ms/step={19} max={20} reposes(+{21}) shape-pads={22} short-shape-hits={23} portrait-pads={24} game={25} speed={26} recorded={27} guard-trips={28} exceptions={29} anomalies={31} other-mod-meshes={32} LEAF {30}",
         ["log.palette"] = "LEAF palette: {0} count={1} cloth[{2}] world={3} finite={4}; {5}",
         ["debug.dump"] = "LEAF: write cloth recordings (.lrec)",
