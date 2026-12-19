@@ -77,7 +77,7 @@ public sealed class LeafMod : IMod
             Ui.LeafWindow.Setup();
             PZA.MeitouUi.PzaUi.EachFrame = () => { Ui.LeafHotkey.EachFrame(); Ui.LeafWindow.EachFrame(); };
             if (!PZA.MeitouUi.PzaUi.Install(context)) return;
-            log(Strings.Format("log.patch", Ui.LeafHotkey.Apply(context.Harmony)));
+            log(Strings.Format("log.patch", Ui.LeafHotkey.Register(context)));
             log(Strings.Format("log.window", Ui.LeafWindow.Id, PZA.MeitouUi.PzaUi.Version));
         }
         catch (Exception e) { log(Strings.Format("log.window_failed", e.GetType().Name + ": " + e.Message)); }

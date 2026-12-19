@@ -71,13 +71,26 @@ public static class HairRig
             catch (Exception e) { return (null, e.GetType().Name + ": " + e.Message); }
         })).Value;
         why = r.Why;
-        if (r.Spec is null) Leaf.LogRule("hair refused " + Path.GetFileName(wornPath), $"LEAF hair '{Path.GetFileName(wornPath)}': none ({r.Why}); Kenshi's own mesh");
+        // an unreadable body was logged once for that body (BodyOf); its hair falls back quietly, not once per attachment
+        if (r.Spec is null && !r.Why.StartsWith(BodyUnreadable, StringComparison.Ordinal)) Leaf.LogRule("hair refused " + Path.GetFileName(wornPath), $"LEAF hair '{Path.GetFileName(wornPath)}': none ({r.Why}); Kenshi's own mesh");
         return r.Spec;
     }
 
+    /// <summary>The reason a hair is refused when its body cannot be read (logged once per body, not per hair).</summary>
+    const string BodyUnreadable = "the body mesh cannot be read";
+
     static (Vector3[], HairCollider[], string) BodyOf(string bodyMeshFile, SkeletonRig body)
     {
-        var (pos, w, _, why) = ReadMesh(bodyMeshFile);
+        // Issue #2 (2026-12-19): read the body through the game's own mesh reader, not the disk. A body made in memory by another mod has a
+        // virtual path with no file behind it; that mod serves it through OgreMeshReader.ReadFile, which File.ReadAllBytes never reaches.
+        OgreMesh mesh;
+        try { mesh = OgreMeshReader.ReadFile(bodyMeshFile); }
+        catch (Exception e)
+        {
+            Leaf.LogRule("hair body unreadable " + bodyMeshFile, $"LEAF hair: body '{Path.GetFileName(bodyMeshFile)}' cannot be read ({e.GetType().Name}); hair and beards on it keep Kenshi's own mesh");
+            return ([], [], BodyUnreadable);
+        }
+        var (pos, w, _, why) = ReadMesh(mesh, out _);
         if (why.Length > 0) return ([], [], "body mesh: " + why);
         int nb = body.BoneCount;
         var names = new string?[nb]; var parent = new int[nb]; var bind = new Vector3[nb];
@@ -88,10 +101,11 @@ public static class HairRig
     /// <summary>Every submesh's vertices in order (no shared geometry), their weights, the triangles, the base of each submesh.</summary>
     internal static (Vector3[] Pos, HairVw[] W, int[] Tris, string Why) ReadMesh(string file) => ReadMesh(File.ReadAllBytes(file), out _);
 
-    internal static (Vector3[] Pos, HairVw[] W, int[] Tris, string Why) ReadMesh(byte[] bytes, out List<int> baseOf)
+    internal static (Vector3[] Pos, HairVw[] W, int[] Tris, string Why) ReadMesh(byte[] bytes, out List<int> baseOf) => ReadMesh(OgreMeshReader.Read(bytes), out baseOf);
+
+    internal static (Vector3[] Pos, HairVw[] W, int[] Tris, string Why) ReadMesh(OgreMesh mesh, out List<int> baseOf)
     {
         baseOf = [];
-        var mesh = OgreMeshReader.Read(bytes);
         if (mesh.SharedVertexData is not null) return ([], [], [], "shared geometry");
         var pos = new List<Vector3>(); var w = new List<HairVw>(); var tris = new List<int>();
         foreach (var sm in mesh.SubMeshes)
@@ -112,7 +126,7 @@ public static class HairRig
         string name = Path.GetFileName(wornPath);   // the R2 key: the mesh the look wears
         string src = Path.GetFileName(readPath);     // the mesh the strands are made from (the same, but for the headless test's switch)
         var bx = s_bodies.GetOrAdd(bodyMeshFile + "|" + body.BoneCount, _ => new Lazy<(Vector3[], HairCollider[], string)>(() => BodyOf(bodyMeshFile, body))).Value;
-        if (bx.Why.Length > 0 || bx.Cols.Length == 0) { Interlocked.Increment(ref Refused); return (null, "the body's head: " + (bx.Why.Length > 0 ? bx.Why : "no colliders")); }
+        if (bx.Why.Length > 0 || bx.Cols.Length == 0) { Interlocked.Increment(ref Refused); return (null, bx.Why == BodyUnreadable ? BodyUnreadable : "the body's head: " + (bx.Why.Length > 0 ? bx.Why : "no colliders")); }
         byte[] bytes = File.ReadAllBytes(readPath);
         var (pos, w, tris, why) = ReadMesh(bytes, out var baseOf);
         if (why.Length > 0) { Interlocked.Increment(ref Refused); return (null, why); }

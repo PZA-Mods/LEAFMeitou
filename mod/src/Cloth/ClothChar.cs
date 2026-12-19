@@ -195,10 +195,12 @@ public sealed unsafe class ClothChar
     {
         if (Off || Driver.IsClosed) return;   // retired while this frame waited
         int nb = _nb, n = nb + _nc;   // the driver's own frame: body + this garment's cloth
-        if (bones.Length != _total) { Refused++; Leaf.LogRule("palette size", Strings.Format("log.palette_size", Id, bones.Length, _total)); return; }
+        // Meitou 0.22+'s GearSway doubles the palette (2 * _total) when a character wears a swayed backpack (asset.SwayPalette):
+        // the rig's own bones sit in 0.._total-1 and the swung backpack copies sit in _total..2*_total-1. Accept both.
+        if (bones.Length != _total && bones.Length != _total * 2) { Refused++; Leaf.LogRule("palette size", Strings.Format("log.palette_size", Id, bones.Length, _total)); return; }
 
         // A first pose or a snap copied Bones into Previous before this postfix (Repose 1577-1581): the body range is then bitwise equal.
-        bool snap = previous.Length == _total && SameBody(bones, previous, nb);
+        bool snap = previous.Length == bones.Length && SameBody(bones, previous, nb);
 
         // body palette -> Ogre rows (transpose)
         fixed (Matrix4x4* src = bones)
@@ -342,7 +344,7 @@ public sealed unsafe class ClothChar
 
     void WriteHeld(Matrix4x4[] bones)
     {
-        if (!_haveOut || bones.Length != _total) return;
+        if (!_haveOut || (bones.Length != _total && bones.Length != _total * 2)) return;
         WriteOut(bones, null, false);
     }
 
@@ -365,7 +367,7 @@ public sealed unsafe class ClothChar
         }
         Written++;
         if (ClothClock.OnTitle) Interlocked.Increment(ref TitleWind.Writes);
-        if (snap && previous is not null && previous.Length == _total) bones.AsSpan(_base, _nc).CopyTo(previous.AsSpan(_base, _nc));
+        if (snap && previous is not null && previous.Length == bones.Length) bones.AsSpan(_base, _nc).CopyTo(previous.AsSpan(_base, _nc));
     }
 
     string MeasureFb(Matrix4x4[] bones)
