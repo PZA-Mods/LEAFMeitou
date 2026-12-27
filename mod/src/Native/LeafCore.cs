@@ -7,6 +7,27 @@ using System.Runtime.InteropServices;
 namespace PZA.LEAF.Meitou.Native;
 
 [StructLayout(LayoutKind.Sequential)]
+public struct LeafRigRegion
+{
+    public int Type;
+    public float Lo0, Lo1, Lo2, Hi0, Hi1, Hi2;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct LeafRigRegionArray
+{
+    public LeafRigRegion R0, R1, R2, R3, R4, R5, R6, R7;
+    public void Set(int index, LeafRigRegion v)
+    {
+        switch (index)
+        {
+            case 0: R0 = v; break; case 1: R1 = v; break; case 2: R2 = v; break; case 3: R3 = v; break;
+            case 4: R4 = v; break; case 5: R5 = v; break; case 6: R6 = v; break; case 7: R7 = v; break;
+        }
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct LeafRigParams
 {
     public uint Size;
@@ -28,6 +49,11 @@ public struct LeafRigParams
     public int PinMode;
     /// <summary>ABI 25: Params::wrapGrids (1 = seamless 360-deg cylindrical grid; leaf.json "wrap": true).</summary>
     public int WrapGrids;
+    /// <summary>ABI 27: explicit leaf.json "regions" (0..8 pendulums / planar sheets).</summary>
+    public int RegionCount;
+    public LeafRigRegionArray Regions;
+    /// <summary>ABI 29: the drape recipe (leaf.json "drape"; 0 none, 1 straw, 2 cape, 3 overlay, 4 skirt): only with the New cape rigs setting on.</summary>
+    public int Drape;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -45,6 +71,12 @@ public struct LeafTuning
     public float ChainHold;
     /// <summary>ABI 17: the strip flutter, a gusting push across the apparent wind (LEAF.ini StripFlutter; 0 = off).</summary>
     public float ChainFlutter;
+    /// <summary>ABI 28: a coat stays this far outside its own skinned surface, model units (less than 0 = off).</summary>
+    public float Backstop;
+    /// <summary>ABI 30: 1 = the cloth between the bones meets the body too (the "cape" drape recipe).</summary>
+    public int CellCollide;
+    /// <summary>ABI 30: the arm colliders are at least this thick, model units (0 = the bare arm).</summary>
+    public float ArmFat;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -647,7 +679,7 @@ public static unsafe class LeafCore
 {
     const string Dll = "leafcore";
 
-    public const uint AbiVersion = 25;   // 2: + leaf_chest_*; 3: + leaf_decide_mesh, per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*; 5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*, leaf_necklace_*, leaf_inertia_*; 8: + leaf_beads_mesh, leaf_free; 9: headwear tails (kind 2, chainHold, fullClothRow); 10: + leaf_beads_* (BeadStep.h); 11: the bead first-snap rule; 12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap; 13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac); 14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806); 15: + the cape's palette form, the Inertia fade on the cape, cape counters by collider kind (2026-11-17); 16: stripsOnly + bodysuitStill; 17: chainFlutter; 18: forceSheet (cloak sheet mode); 19: + leaf_bodyx_build (body extras: glutes, auto-tails); 20: leaf_cape_grid_name / set_grid / spread_state (leaf.json feel + spread on hand-rig grids, 2026-11-28); 21: leaf_cape_set_grid_flight / set_flight / flight_state (flight poses, 2026-11-29); 22: LEAF_FLY_GLIDE (WASD's glider); 23: leaf_flight_air (the air of flight for any cape / cloth, 2026-11-30); 24: leaf_sail_sway (a rigid sail's light sway, 2026-11-30); 25: leaf_rig_params pinMode / wrapGrids (auto-rig v2, leaf.json "pin" / "wrap", 2026-12-01)
+    public const uint AbiVersion = 30;   // 2: + leaf_chest_*; 3: + leaf_decide_mesh, per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*; 5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*, leaf_necklace_*, leaf_inertia_*; 8: + leaf_beads_mesh, leaf_free; 9: headwear tails (kind 2, chainHold, fullClothRow); 10: + leaf_beads_* (BeadStep.h); 11: the bead first-snap rule; 12: + leaf_driver_set_extra_caps, leaf_rig_bag_cap; 13: + leaf_pack_bag_caps, leaf_capsule_from_box (the plugin's cloth-over-packs / weapons rules, LEAF d6c2bac); 14: + leaf_cape_* (the hand-rigged cape, CapeStep.h, LEAF cb65806); 15: + the cape's palette form, the Inertia fade on the cape, cape counters by collider kind (2026-11-17); 16: stripsOnly + bodysuitStill; 17: chainFlutter; 18: forceSheet (cloak sheet mode); 19: + leaf_bodyx_build (body extras: glutes, auto-tails); 20: leaf_cape_grid_name / set_grid / spread_state (leaf.json feel + spread on hand-rig grids, 2026-11-28); 21: leaf_cape_set_grid_flight / set_flight / flight_state (flight poses, 2026-11-29); 22: LEAF_FLY_GLIDE (WASD's glider); 23: leaf_flight_air (the air of flight for any cape / cloth, 2026-11-30); 24: leaf_sail_sway (a rigid sail's light sway, 2026-11-30); 25: leaf_rig_params pinMode / wrapGrids (auto-rig v2, leaf.json "pin" / "wrap", 2026-12-01); 27: leaf_rig_params regionCount / regions (leaf.json "regions", 2026-12-19)
     public const int CapeRoleOther = 0, CapeRoleBody = 1, CapeRoleCell = 2, CapeRoleLink = 3, CapeMaxGrids = 8, CapeMaxCaps = 24, CapeCountersSizeV14 = 112;
     public const int MaxExtraCaps = 8, BoneCapPack = 0, BoneCapWeapon = 1;
     /// <summary>BeadStep.h BodyBone order (LeafBeadsFrame.Bone / HaveMask bits).</summary>

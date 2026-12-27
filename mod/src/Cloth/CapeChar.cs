@@ -35,6 +35,7 @@ public sealed unsafe class CapeChar
     object? _extraKey; bool _extraSet;
     object? _state;
     bool _hasFlight;
+    float _trail;            // leaf.json "trail" (0 = off): this item's strips trail like a cape (2026-12-23)
     float _airScale = 1f;   // leaf.json "air" (XPBD's air density x this; 2026-12-04)   // a grid has leaf.json flight poses (ABI 21): ask WasdLink each step
     LeafFlightAirTrack _air = FlightAir.NewTrack();   // 2026-11-30: the air of flight (ABI 23) for this wearer
     int _solver = LeafCore.SolverLegacy;              // 2026-12-01: ABI 26 active solver on this cape handle (leafcore starts Legacy; Step syncs to Solver)
@@ -107,6 +108,11 @@ public sealed unsafe class CapeChar
             {
                 cc._airScale = Math.Clamp(air, LeafJsonRules.AirMin, LeafJsonRules.AirMax);
                 Leaf.LogRule("cape air " + seg.Spec.WornName, $"LEAF cape '{seg.Spec.WornName}': leaf.json air x{cc._airScale:0.##} for the XPBD solver ({airFrom})");
+            }
+            if (LeafJsonRules.Find(seg.Spec.WornName, null, out var trailFrom)?.Trail is float trail && float.IsFinite(trail) && trail > 0f)
+            {
+                cc._trail = Math.Clamp(trail, LeafJsonRules.TrailMin, LeafJsonRules.TrailMax);
+                Leaf.LogRule("cape trail " + seg.Spec.WornName, $"LEAF cape '{seg.Spec.WornName}': leaf.json trail {cc._trail:0.##}, {info.Chains} strip(s) and {info.Grids} sheet(s) trail like a cape ({trailFrom})");
             }
             Leaf.LogRule("cape up", Strings.Format("log.cape_up", id, seg.Spec.WornName, nb + nc, info.Grids, info.Chains, nc, info.Body == 1 ? "BODY" : "LOCAL"));
             if (moved > 0) Leaf.Log(Strings.Format("log.cape_rows", id, seg.Spec.WornName, moved));
@@ -200,6 +206,23 @@ public sealed unsafe class CapeChar
             return ini;
         }
     }
+    /// <summary>Strips that trail like a cape: the running air lifts them behind the wearer, instead of the hold keeping their modelled shape
+    /// (which hung in front of a leaning runner). t 0 = the settings unchanged, 1 = air drag 6, tip mass 2.5, hold 0.02 (LEAF CapeStep.h
+    /// strandTrail, the LEAF Sandbox's CapeStrandTrail). Only this item's copy of the settings; grids do not read these.</summary>
+    public static LeafCapeParams TrailParams(LeafCapeParams p, float t)
+    {
+        if (!(t > 0f)) return p;
+        if (t > 1f) t = 1f;
+        p.StrandAirDrag += (6f - p.StrandAirDrag) * t; p.StrandMass += (2.5f - p.StrandMass) * t; p.StrandHoldBody += (0.02f - p.StrandHoldBody) * t;
+        return p;
+    }
+    /// <summary>The same for a grid (a flag): its pull back to the modelled shape (hold &lt; 0 = LEAF's body default, 0.05) eased to 0.005, the
+    /// approved War Banner clip's CapeHold. Never above the player's own hold.</summary>
+    public static float TrailHold(float hold, float t)
+    {
+        float h = hold < 0f ? 0.05f : hold;
+        return h > 0.005f ? h + (0.005f - h) * Math.Clamp(t, 0f, 1f) : h;
+    }
     public static void ResetSettingsForCheck() => s_settings = null;
     /// <summary>The offline check: a Liveliness other than the page's (null = the page's).</summary>
     public static int? LevelForCheck;
@@ -249,9 +272,10 @@ public sealed unsafe class CapeChar
                 for (int b = 0; b < _nb; b++) for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) dst[b * 12 + r * 4 + c] = s[b * 16 + c * 4 + r];
             }
             var ini = Settings(out var prm);
+            if (_trail > 0f) prm = TrailParams(prm, _trail);
             var inp = new LeafCapePaletteIn
             {
-                Size = (uint)sizeof(LeafCapePaletteIn), Dt = dt, S = wsc.Y, CapeWind = LeafLive.Current.Gen > 0 ? LeafLive.Current.CapeWind : ini.CapeWind, CapeHold = ini.CapeHold, Coat = -1,
+                Size = (uint)sizeof(LeafCapePaletteIn), Dt = dt, S = wsc.Y, CapeWind = LeafLive.Current.Gen > 0 ? LeafLive.Current.CapeWind : ini.CapeWind, CapeHold = _trail > 0f ? TrailHold(ini.CapeHold, _trail) : ini.CapeHold, Coat = -1,
                 PackWorn = pack ? 1 : 0, BulkPack = pack ? 1 : 0, Ground = ini.GroundCollision, GroundY = float.NaN, UseCaps = ini.LegCollision,
                 ThighRadius = ini.ThighRadius, BeadLayer = ini.BeadLayer, Clock = (float)t,
             };

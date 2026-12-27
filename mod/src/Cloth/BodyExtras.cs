@@ -26,19 +26,50 @@ public static class GluteConfig
     public static readonly string[] Presets = [Off, Firm, Soft, Loose, Bouncy, ExtraBoing];
     static volatile string s_preset = Off;
     static volatile bool s_tails;
+    static volatile bool s_hivers;
     public static string Preset => s_preset;
     public static bool On => s_preset != Off;
     /// <summary>Extra Boing: the plateau blend on the body copy (leafcore glute mode 2) as well as its own spring. Like the preset, a body copy
     /// changes blend when the look is rigged again (re-equip or load).</summary>
     public static bool Boing => s_preset == ExtraBoing;
     public static bool AutoTails => s_tails;
+    public static bool Hivers => s_hivers;
 
     /// <summary>Copied from the Settings page once a frame on the render thread (HostPatches), read by the look builder and the pose workers.</summary>
-    public static void Set(string? preset, bool autoTails)
+    public static void Set(string? preset, bool autoTails, bool hivers = false)
     {
         s_preset = preset is Firm or Soft or Loose or Bouncy or ExtraBoing ? preset : Off;
         s_tails = autoTails;
+        s_hivers = hivers;
     }
+
+    /// <summary>True when a body mesh or skeleton belongs to a Hive race (Hive Prince, Worker Drone, Soldier Drone, Queen, Fogmen).</summary>
+    public static bool IsHiveBody(string? bodyPath, string? skelName = null)
+    {
+        static bool Match(string? s) => !string.IsNullOrEmpty(s)
+            && (s.Contains("hive", StringComparison.OrdinalIgnoreCase)
+                || s.Contains("fogm", StringComparison.OrdinalIgnoreCase)
+                || s.Contains("stick_person", StringComparison.OrdinalIgnoreCase)
+                || s.Contains("stick man", StringComparison.OrdinalIgnoreCase));
+        return Match(bodyPath) || Match(skelName);
+    }
+
+    /// <summary>True when a body mesh belongs to a Skeleton / robotic race (metal chassis — never rigged with soft glutes).</summary>
+    public static bool IsSkeletonBody(string? bodyPath)
+    {
+        if (string.IsNullOrEmpty(bodyPath)) return false;
+        string name = Path.GetFileName(bodyPath);
+        return name.Contains("robot", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("skeleton_mk", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("screamer", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("soldierbot", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("thrall", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("whistler", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether the glute spring should rig this body (always skips Skeletons; skips Hivers unless <see cref="Hivers"/> is opted in).</summary>
+    public static bool AppliesTo(string? bodyPath, string? skelName = null) =>
+        On && !IsSkeletonBody(bodyPath) && (Hivers || !IsHiveBody(bodyPath, skelName));
 
     /// <summary>The scope's table (section 3): Hz, damping, max up / side / in (model units), side / in gain.</summary>
     public static LeafChestParams Params(string preset)

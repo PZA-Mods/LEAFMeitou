@@ -44,6 +44,7 @@ public static class BeadPatches
         if (add is null || s_parts is null) lines.Add("MISSING CharacterContent.AddItemParts: no Radiant beads (the Prayer Beads still work)");
         else
         {
+            KeepHookable.Callees(add);
             h.Patch(add, prefix: new HarmonyMethod(AccessTools.Method(typeof(BeadPatches), nameof(AddItemPartsPrefix))),
                 finalizer: new HarmonyMethod(AccessTools.Method(typeof(BeadPatches), nameof(AddItemPartsFinalizer))));
             lines.Add($"patched CharacterContent.AddItemParts({string.Join(", ", add.GetParameters().Select(p => p.ParameterType.Name))}) prefix finalizer (the Radiant's stand-in part)");

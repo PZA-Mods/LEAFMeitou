@@ -26,10 +26,13 @@ public sealed class SashInfo
 {
     public required string WeaponName, RecordId, RigMeshFile, GamePath;
     public required LeafJsonRules.RuleSash Rule;
+    public SashCord.Net? Cord;                    // a cord held at both ends (LEAF_cord_* bones): SashCord moves the whole sash
     public required ChainLink[] Links;            // Bone / Child / Anchor: segment-relative (k); Up: link index
+    public required string[] LinkNames;           // per link: bone name in the sash skeleton (for per-link rule matching)
     public required int[] Follows;                // per segment bone: the link it follows (-1: none, the knot)
     public required Vector3[] Bind;               // per segment bone: its bind position in the weapon's frame
     public required HashSet<string> Labels;       // the weapon's asset-part labels ("{Type} '{Name}' .{field}")
+    public LeafJsonRules.SashCollider[]? AutoColliders; // optional bounds-fitted weapon capsule when auto_collider is true
 }
 
 public static class WeaponSash
@@ -38,6 +41,7 @@ public static class WeaponSash
     public const string ChainPrefix = "LEAF_chain_";
     public const int MaxBones = 64;
     static readonly ConcurrentDictionary<string, Lazy<(BeadSpec? Spec, string Why)>> s_cache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, Lazy<LeafJsonRules.SashCollider[]?>> s_autoColCache = new(StringComparer.OrdinalIgnoreCase);
     public static long Specs, Refused;
 
     /// <summary>The bead provider's share: one sash spec per worn weapon whose mesh has an "attach_rig" rule.</summary>
@@ -58,18 +62,134 @@ public static class WeaponSash
             if (spec is null) { Refuse(bare, why); continue; }
             var labels = new HashSet<string>(StringComparer.Ordinal);
             foreach (var p in c.Parts)
-                if (p.Mode == AttachMode.Bone && p.Record is { } r && part.Record is { } r0 && r.StringId == r0.StringId)
+                if (p.Mode == AttachMode.Bone && p.Record is { } r && part.Record is { } r0 && r.StringId == r0.StringId
+                    && FollowsField(sr.FollowSheath, p.Field))
                     labels.Add($"{r.Type} '{r.Name}' .{p.Field}");
+            LeafJsonRules.SashCollider[]? autoCol = null;
+            if (sr.AutoCollider && sr.Colliders is not { Length: > 0 } && rigs.FindMesh(bare) is { } weapPath)
+                autoCol = AutoColliderFor(weapPath);
             var info = (SashInfo)spec.Tag!;
-            // the spec is cached per rig; the weapon's labels belong to this look: a copy with them
+            // the spec is cached per rig; the weapon's rule, labels and auto-collider belong to this look: a copy with them
             var mine = new BeadSpec { WornName = spec.WornName, Kind = Kind, RigMeshPath = spec.RigMeshPath, RigMeshBytes = spec.RigMeshBytes, Bones = spec.Bones,
                 Tag = new SashInfo { WeaponName = part.Record?.Name ?? bare, RecordId = recId, RigMeshFile = info.RigMeshFile, GamePath = info.GamePath,
-                    Rule = info.Rule, Links = info.Links, Follows = info.Follows, Bind = info.Bind, Labels = labels } };
+                    Rule = sr, Links = info.Links, Cord = info.Cord, LinkNames = info.LinkNames, Follows = info.Follows, Bind = info.Bind, Labels = labels, AutoColliders = autoCol } };
             (list ??= []).Add(mine);
             Leaf.LogRule("sash spec " + recId, Strings.Format("log.sash_spec", part.Record?.Name ?? bare, sr.Rig, spec.Bones.Length, info.Links.Length,
                 string.Join(" | ", labels), sr.Hang.ToString("0.##", CultureInfo.InvariantCulture)));
         }
         return list is null ? [] : list;
+    }
+
+    /// <summary>Whether a sash may sit on the weapon part of this record field (pure; the fuzz drives it): a "follow": "sheath" sash never goes
+    /// with the drawn blade, it stays on the scabbard (the worn mesh holds both, so it counts).</summary>
+    public static bool FollowsField(bool sheath, string? field) => !(sheath && string.Equals(field, "bare sword", StringComparison.Ordinal));
+
+    static LeafJsonRules.SashCollider[]? AutoColliderFor(string weaponMeshPath) =>
+        s_autoColCache.GetOrAdd(weaponMeshPath, static p => new Lazy<LeafJsonRules.SashCollider[]?>(() =>
+        {
+            try
+            {
+                var fb = FbMesh.From(OgreMeshReader.ReadFile(p));
+                return AutoFitCapsule(fb.Pos) is { } cap ? [cap] : null;
+            }
+            catch { return null; }
+        })).Value;
+
+    /// <summary>Fits one weapon-frame capsule to a mesh's vertex bounds along its longest axis (pure).</summary>
+    public static LeafJsonRules.SashCollider? AutoFitCapsule(ReadOnlySpan<Vector3> positions)
+    {
+        if (positions.Length == 0) return null;
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        int count = 0;
+        for (int i = 0; i < positions.Length; i++)
+        {
+            var p = positions[i];
+            if (!float.IsFinite(p.X + p.Y + p.Z)) continue;
+            min = Vector3.Min(min, p); max = Vector3.Max(max, p); count++;
+        }
+        if (count == 0) return null;
+        var ext = max - min;
+        var center = (min + max) * 0.5f;
+        float ex = ext.X, ey = ext.Y, ez = ext.Z;
+        float halfLen, radius;
+        Vector3 axis;
+        if (ex >= ey && ex >= ez) { axis = Vector3.UnitX; halfLen = ex * 0.5f; radius = MathF.Max(ey, ez) * 0.25f + MathF.Min(ey, ez) * 0.25f; }
+        else if (ey >= ex && ey >= ez) { axis = Vector3.UnitY; halfLen = ey * 0.5f; radius = MathF.Max(ex, ez) * 0.25f + MathF.Min(ex, ez) * 0.25f; }
+        else { axis = Vector3.UnitZ; halfLen = ez * 0.5f; radius = MathF.Max(ex, ey) * 0.25f + MathF.Min(ex, ey) * 0.25f; }
+        radius = Math.Clamp(radius, 0.05f, 5f);
+        float segHalf = MathF.Max(0f, halfLen - radius);
+        return new LeafJsonRules.SashCollider(center - axis * segHalf, center + axis * segHalf, radius);
+    }
+
+    /// <summary>Resolves per-link physics configs for a sash rule in back or drawn state (pure).
+    /// Precedence: rule -> state -> base prefix -> state prefix -> base exact -> state exact.</summary>
+    public static ChainLinkConfig[] ResolveConfigs(LeafJsonRules.RuleSash rule, ReadOnlySpan<string> linkNames, bool drawn)
+    {
+        var state = drawn ? rule.Drawn : rule.Back;
+        var result = new ChainLinkConfig[linkNames.Length];
+        static LeafJsonRules.SashLinkRule? MatchPrefix(IReadOnlyDictionary<string, LeafJsonRules.SashLinkRule>? dict, string name)
+        {
+            if (dict is null) return null;
+            LeafJsonRules.SashLinkRule? best = null;
+            int bestLen = -1;
+            foreach (var kv in dict)
+            {
+                if (kv.Key.Length < name.Length && kv.Key.Length > bestLen && name.StartsWith(kv.Key, StringComparison.OrdinalIgnoreCase))
+                { best = kv.Value; bestLen = kv.Key.Length; }
+            }
+            return best;
+        }
+        static LeafJsonRules.SashLinkRule? MatchExact(IReadOnlyDictionary<string, LeafJsonRules.SashLinkRule>? dict, string name) =>
+            dict is not null && dict.TryGetValue(name, out var v) ? v : null;
+
+        for (int i = 0; i < linkNames.Length; i++)
+        {
+            string name = linkNames[i] ?? "";
+            float hang = state?.Hang ?? rule.Hang;
+            float? maxSwing = state?.MaxSwing ?? rule.MaxSwing;
+            float? stiffness = state?.Stiffness ?? rule.Stiffness;
+            float? damping = state?.Damping ?? rule.Damping;
+            bool capPosed = state?.CapPosed ?? rule.CapPosed;
+            float radius = rule.Radius;
+            float wind = state?.Wind ?? rule.Wind;
+            bool hasHinge = false;
+            Vector3 hingeLocal = Vector3.Zero;
+            bool twistToGrav = false;
+            bool hasTwistAxis = false;
+            Vector3 twistAxisLocal = Vector3.Zero;
+            float maxTwistDeg = 180f;
+            float twistStiff = 0.5f;
+
+            void Apply(LeafJsonRules.SashLinkRule? o)
+            {
+                if (o is null) return;
+                if (o.Hang is float h) hang = h;
+                if (o.MaxSwing is float ms) maxSwing = ms;
+                if (o.Stiffness is float st) stiffness = st;
+                if (o.Damping is float dp) damping = dp;
+                if (o.CapPosed is bool cp) capPosed = cp;
+                if (o.Radius is float r) radius = r;
+                if (o.Wind is float w) wind = w;
+                if (o.Hinge is Vector3 hg) { hasHinge = true; hingeLocal = hg; }
+                if (o.TwistToGravity is bool tg) twistToGrav = tg;
+                if (o.TwistAxis is Vector3 ta) { hasTwistAxis = true; twistAxisLocal = ta; }
+                if (o.MaxTwist is float mt) maxTwistDeg = mt;
+                if (o.TwistStiffness is float ts) twistStiff = ts;
+            }
+            Apply(MatchPrefix(rule.Links, name));
+            Apply(MatchPrefix(state?.Links, name));
+            Apply(MatchExact(rule.Links, name));
+            Apply(MatchExact(state?.Links, name));
+
+            result[i] = new ChainLinkConfig(
+                ChainSpring.ForSash(stiffness, damping, maxSwing),
+                hang, capPosed, radius, wind,
+                hasHinge, hingeLocal, twistToGrav, hasTwistAxis, twistAxisLocal,
+                Math.Clamp(maxTwistDeg, 0f, 180f) * MathF.PI / 180f,
+                Math.Clamp(twistStiff, 0f, 1f));
+        }
+        return result;
     }
 
     static void Refuse(string weapon, string why)
@@ -80,7 +200,7 @@ public static class WeaponSash
 
     static BeadSpec? Spec(string rigPath, LeafJsonRules.RuleSash rule, SkeletonRig body, string skelName, out string why)
     {
-        var r = s_cache.GetOrAdd(rigPath + "|" + skelName + "|" + rule, _ => new Lazy<(BeadSpec?, string)>(() =>
+        var r = s_cache.GetOrAdd(rigPath + "|" + skelName, _ => new Lazy<(BeadSpec?, string)>(() =>
         {
             try { return Make(rigPath, rule, body); }
             catch (Exception e) { return (null, e.GetType().Name + ": " + e.Message); }
@@ -125,17 +245,20 @@ public static class WeaponSash
             seg.Add(new BeadBone(ExtName(b), b.Parent is null ? anchorBody : ExtName(bones[parent[k]]), b.Position, b.Orientation));
         }
         var (links, follows) = Links(parent, names, bind);
-        if (links.Length == 0) return (null, $"no chain in the sash skeleton (bones named {ChainPrefix}..., each with a child)");
+        var cord = SashCord.Layout(parent, names, bind);
+        if (links.Length == 0 && cord is null) return (null, $"no chain in the sash skeleton (bones named {ChainPrefix}..., each with a child)");
+        var linkNames = new string[links.Length];
+        for (int i = 0; i < links.Length; i++) linkNames[i] = names[links[i].Bone] ?? "";
         var (remapped, moved, kept) = MeshRemap.Map(meshBytes, i => index.TryGetValue(i, out int v) ? nb + v : throw new InvalidDataException($"the sash mesh weights bone {i}, unknown to its skeleton"));
         string outPath = Path.Combine(Leaf.RigFilesDir.Length > 0 ? Leaf.RigFilesDir : Path.GetTempPath(), stem + ".sash.mesh");
         Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
         if (!File.Exists(outPath) || !File.ReadAllBytes(outPath).AsSpan().SequenceEqual(remapped)) { File.WriteAllBytes(outPath + ".tmp", remapped); File.Move(outPath + ".tmp", outPath, overwrite: true); }
         string game = GamePathOf(rigPath);
-        var info = new SashInfo { WeaponName = "", RecordId = "", RigMeshFile = Path.GetFileName(rigPath), GamePath = game, Rule = rule, Links = links, Follows = follows,
-            Bind = bind, Labels = [] };
+        var info = new SashInfo { WeaponName = "", RecordId = "", RigMeshFile = Path.GetFileName(rigPath), GamePath = game, Rule = rule, Links = links, LinkNames = linkNames, Follows = follows,
+            Bind = bind, Labels = [], Cord = cord };
         var spec = new BeadSpec { WornName = Path.GetFileName(rigPath), Kind = Kind, RigMeshPath = outPath, RigMeshBytes = remapped, Bones = [.. seg], Tag = info };
         Interlocked.Increment(ref Specs);
-        return (spec, $"{Path.GetFileName(rigPath)} + {Path.GetFileName(skelPath)}: {bones.Count} bones, {links.Length} links, weights moved {moved} / kept {kept}");
+        return (spec, $"{Path.GetFileName(rigPath)} + {Path.GetFileName(skelPath)}: {bones.Count} bones, {(cord is null ? $"{links.Length} links" : $"a cord held at both ends, {cord.Lines.Length} lines")}, weights moved {moved} / kept {kept}");
     }
 
     /// <summary>A file under the Kenshi folder as the game's paths are written (.\mods\X\file.mesh); else the full path.</summary>
@@ -200,7 +323,7 @@ public static class WeaponSash
         return -1;
     }
 
-    public static void ResetForCheck() => s_cache.Clear();
+    public static void ResetForCheck() { s_cache.Clear(); s_autoColCache.Clear(); }
 }
 
 /// <summary>One wielder's sash: the chain driver, and what it followed last.</summary>
@@ -210,9 +333,11 @@ public sealed class SashChar
     public static long Steps, Shown, Folded, Faults, Rigid;
     readonly SashAccess.Rows _rows = new();
     public static int Live;
-    BodyChainDriver? _drv;
+    BodyChainDriver? _drv; SashCord? _cord;
+    ChainLinkConfig[]? _cfgBack, _cfgDrawn;
+    bool _hasWind, _lastDrawn;
     int _lastPart = -2;
-    public int Links => _drv?.Links ?? 0;
+    public int Links => _drv?.Links ?? _cord?.Lines ?? 0;
 
     SashChar() => Interlocked.Increment(ref Live);
     ~SashChar() => Interlocked.Decrement(ref Live);
@@ -226,22 +351,101 @@ public sealed class SashChar
         var map = s_byState.GetOrCreateValue(state);
         SashChar sc;
         lock (map) if (!map.TryGetValue(seg.Base, out sc!)) map[seg.Base] = sc = new SashChar();
-        sc.Step(state, asset, seg, info, bones, previous, world);
+        sc.Step(state, asset, ext, seg, info, bones, previous, world);
     }
 
-    void Step(object state, object asset, BeadSegment seg, SashInfo info, Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world)
+    static readonly ConditionalWeakTable<SkeletonRig, SashBodyMap> s_bodyCaps = new();
+
+    sealed class SashBodyMap
+    {
+        public readonly (int A, int B, float R)[] Specs;
+        public readonly Vector3[] Bind;
+        public SashBodyMap(SkeletonRig body)
+        {
+            int n = Math.Min(body.BoneCount, Math.Min(body.ByHandle.Length, body.BindPosition.Length));
+            Bind = body.BindPosition;
+            int Find(string name)
+            {
+                for (int h = 0; h < n; h++)
+                    if (string.Equals(body.ByHandle[h]?.Name, name, StringComparison.OrdinalIgnoreCase)) return h;
+                return -1;
+            }
+            int pel = Find("Bip01 Pelvis"), s1 = Find("Bip01 Spine1"), s2 = Find("Bip01 Spine2"), nk = Find("Bip01 Neck");
+            int lt = Find("Bip01 L Thigh"), lc = Find("Bip01 L Calf"), lf = Find("Bip01 L Foot");
+            int rt = Find("Bip01 R Thigh"), rc = Find("Bip01 R Calf"), rf = Find("Bip01 R Foot");
+            int lu = Find("Bip01 L UpperArm"), la = Find("Bip01 L Forearm");
+            int ru = Find("Bip01 R UpperArm"), ra = Find("Bip01 R Forearm");
+            float race = 1f;
+            if (lt >= 0 && lc >= 0) race = Math.Clamp(Vector3.Distance(Bind[lc], Bind[lt]) / 4.47f, 0.5f, 2f);
+            var list = new List<(int, int, float)>(11);
+            void Add(int a, int b, float r) { if (a >= 0 && b >= 0 && a != b) list.Add((a, b, r * race)); }
+            // Mirrors LEAF AutoClothBones.h / AutoRig.h body capsules with slight cloth-clearance padding
+            Add(s1, s2 >= 0 ? s2 : nk, 1.35f);
+            Add(s2, nk, 1.20f);
+            Add(lt, rt, 1.25f);
+            Add(pel, s1, 1.30f);
+            Add(lt, lc, 0.72f); Add(rt, rc, 0.72f);
+            Add(lc, lf, 0.56f); Add(rc, rf, 0.56f);
+            Add(lu, la, 0.50f); Add(ru, ra, 0.50f);
+            Add(lu, ru, 0.85f);
+            Specs = [.. list];
+        }
+    }
+
+    static int BuildCapsules(ExtRig ext, Matrix4x4[] bones, in Matrix4x4 world, Span<BodyCapsule> dst)
+    {
+        var bm = s_bodyCaps.GetValue(ext.Body, static b => new SashBodyMap(b));
+        if (bm.Specs.Length == 0) return 0;
+        float wScale = MathF.Sqrt(world.M21 * world.M21 + world.M22 * world.M22 + world.M23 * world.M23);
+        if (!(wScale > 1e-4f) || !float.IsFinite(wScale)) wScale = 1f;
+        int n = 0;
+        for (int i = 0; i < bm.Specs.Length && n < dst.Length; i++)
+        {
+            var (a, b, r) = bm.Specs[i];
+            if (a >= bones.Length || b >= bones.Length || a >= bm.Bind.Length || b >= bm.Bind.Length) continue;
+            var pa = Vector3.Transform(bm.Bind[a], bones[a] * world);
+            var pb = Vector3.Transform(bm.Bind[b], bones[b] * world);
+            if (!float.IsFinite(pa.X + pa.Y + pa.Z + pb.X + pb.Y + pb.Z)) continue;
+            dst[n++] = new BodyCapsule(pa, pb, r * wScale);
+        }
+        return n;
+    }
+
+    static int AppendWeaponColliders(LeafJsonRules.SashCollider[]? colliders, in Matrix4x4 weaponAttach, in Matrix4x4 world, float wScale, Span<BodyCapsule> dst, int n)
+    {
+        if (colliders is not { Length: > 0 }) return n;
+        var m = weaponAttach * world;
+        for (int i = 0; i < colliders.Length && n < dst.Length; i++)
+        {
+            var c = colliders[i];
+            var pa = Vector3.Transform(c.A, m);
+            var pb = Vector3.Transform(c.B, m);
+            float r = c.Radius * wScale;
+            if (!float.IsFinite(pa.X + pa.Y + pa.Z + pb.X + pb.Y + pb.Z + r) || !(r > 0f)) continue;
+            dst[n++] = new BodyCapsule(pa, pb, r);
+        }
+        return n;
+    }
+
+    void Step(object state, object asset, ExtRig ext, BeadSegment seg, SashInfo info, Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world)
     {
         int nb = seg.Count, b0 = seg.Base;
         if (b0 < 0 || b0 + nb > bones.Length) return;
         var attach = SashAccess.Attach(state);
-        int pick = attach is null ? -1 : SashAccess.Pick(state, asset, info.Labels, attach.Length, _rows);
+        bool isDrawn = false;
+        int pick = attach is null ? -1 : SashAccess.Pick(state, asset, info.Labels, attach.Length, _rows, out isDrawn);
         if (pick != _lastPart)
         {
             Leaf.LogRule("sash part " + info.RecordId + " " + (pick >= 0 ? "on" : "off"), Strings.Format(pick >= 0 ? "log.sash_on" : "log.sash_off", info.WeaponName,
                 pick >= 0 ? _rows.Items[pick].Label : "none shown"));
         }
         bool changed = pick != _lastPart; _lastPart = pick;
-        if (changed) _drv?.Restart();   // (b) back <-> hands, or shown again: start at rest, no whip from the old place
+        if (changed)
+        {
+            _cord?.Restart();
+            if (pick >= 0 && info.Rule.Settle > 0f) _drv?.SoftRestart(info.Rule.Settle);
+            else _drv?.Restart();   // (b) back <-> hands, or shown again: start at rest, no whip from the old place
+        }
         if (pick < 0)
         {   // no weapon part shown: fold the sash to nothing at the model origin
             var zero = Matrix4x4.CreateScale(0f);
@@ -249,7 +453,8 @@ public sealed class SashChar
             Interlocked.Increment(ref Folded);
             return;
         }
-        var a = Matrix4x4.CreateTranslation(info.Rule.At) * attach![_rows.Items[pick].AttachIndex];
+        var weaponAttach = attach![_rows.Items[pick].AttachIndex];
+        var a = Matrix4x4.CreateTranslation(info.Rule.At) * weaponAttach;
         if (!float.IsFinite(a.M11 + a.M22 + a.M33 + a.M41 + a.M42 + a.M43)) { Interlocked.Increment(ref Faults); return; }
         for (int k = 0; k < nb; k++) bones[b0 + k] = a;
         // (c) the cloth's gate (distance / LOD, the Cloth on setting, paused, ragdoll ...). Hide: the sash rigid on the weapon (its modelled
@@ -263,7 +468,25 @@ public sealed class SashChar
             Interlocked.Increment(ref Rigid);
             return;
         }
-        if (gate.Action == ClothAction.Reset) _drv?.Restart();
+        if (gate.Action == ClothAction.Reset) { _drv?.Restart(); _cord?.Restart(); }
+        if (info.Cord is { } net)
+        {
+            if (_cord is null)
+            {
+                _cord = new SashCord(net, info.Bind, b0, info.Rule.Hang, info.Rule.Damping, info.Rule.Wind, info.Rule.Radius,
+                    info.Rule.KeepSide && info.Rule.Colliders is { } sc ? sc.Select(c => (c.A, c.B)).ToArray() : default);
+                Leaf.LogRule("sash running " + info.RecordId, $"LEAF weapon sash on '{info.WeaponName}': a cord held at both ends, {net.Bone.Length} joints, {net.Held.Count(h => h)} held");
+            }
+            float ws = MathF.Sqrt(world.M21 * world.M21 + world.M22 * world.M22 + world.M23 * world.M23);
+            if (!(ws > 1e-4f) || !float.IsFinite(ws)) ws = 1f;
+            Span<BodyCapsule> cc = stackalloc BodyCapsule[11 + LeafJsonRules.SashMaxColliders];
+            int nBody = info.Rule.CollideBody ? BuildCapsules(ext, bones, world, cc) : 0;
+            int nAll = AppendWeaponColliders(info.Rule.Colliders ?? info.AutoColliders, weaponAttach, world, ws, cc, nBody);
+            _cord.Step(bones, a, world, ClothClock.GameSeconds, cc[..nAll], info.Rule.Wind > 0f && States.WorldWind(state) ? Wind.Push(world.Translation, ws, info.RecordId) : Vector3.Zero);
+            if (changed) for (int k = 0; k < nb; k++) previous[b0 + k] = bones[b0 + k];
+            Interlocked.Increment(ref Steps); Interlocked.Increment(ref Shown);
+            return;
+        }
         if (_drv is null)
         {   // links on the extended rig's handles; the bind table: the weapon-frame binds at the sash's handles (what its skins map from)
             var links = info.Links.Select(l => new ChainLink(l.Bone + b0, l.Child + b0, l.Up, l.Anchor + b0, l.Length, l.Chain)).ToArray();
@@ -271,10 +494,32 @@ public sealed class SashChar
             for (int k = 0; k < info.Follows.Length && b0 + k < follows.Length; k++) follows[b0 + k] = info.Follows[k];
             var bind = new Vector3[bones.Length];
             for (int k = 0; k < info.Bind.Length && b0 + k < bind.Length; k++) bind[b0 + k] = info.Bind[k];
-            _drv = new BodyChainDriver(links, follows, bind, ChainSpring.ForRule("cable", info.Rule.MaxSwing), info.Rule.Hang);
+            _cfgBack = WeaponSash.ResolveConfigs(info.Rule, info.LinkNames, drawn: false);
+            _cfgDrawn = WeaponSash.ResolveConfigs(info.Rule, info.LinkNames, drawn: true);
+            _hasWind = _cfgBack.Any(c => c.Wind > 0f) || _cfgDrawn.Any(c => c.Wind > 0f);
+            _lastDrawn = isDrawn;
+            _drv = new BodyChainDriver(links, follows, bind, ChainSpring.ForSash(info.Rule.Stiffness, info.Rule.Damping, info.Rule.MaxSwing), info.Rule.Hang);
+            _drv.SetConfig(isDrawn ? _cfgDrawn : _cfgBack, info.Rule.UseLinkCollision);
             Leaf.LogRule("sash running " + info.RecordId, Strings.Format("log.sash_running", info.WeaponName, links.Length, info.Rule.Hang.ToString("0.##", CultureInfo.InvariantCulture)));
         }
-        _drv.Step(bones, world, ClothClock.GameSeconds);
+        else if (isDrawn != _lastDrawn)
+        {
+            _lastDrawn = isDrawn;
+            _drv.SetConfig(isDrawn ? _cfgDrawn! : _cfgBack!, info.Rule.UseLinkCollision);
+        }
+        float wScale = MathF.Sqrt(world.M21 * world.M21 + world.M22 * world.M22 + world.M23 * world.M23);
+        if (!(wScale > 1e-4f) || !float.IsFinite(wScale)) wScale = 1f;
+        Span<BodyCapsule> caps = stackalloc BodyCapsule[11 + LeafJsonRules.SashMaxColliders];
+        int bodyCapCount = info.Rule.CollideBody ? BuildCapsules(ext, bones, world, caps) : 0;
+        int capCount = AppendWeaponColliders(info.Rule.Colliders ?? info.AutoColliders, weaponAttach, world, wScale, caps, bodyCapCount);
+        Vector3 windAccel = _hasWind && States.WorldWind(state) ? Wind.Push(world.Translation, wScale, info.RecordId) : Vector3.Zero;
+        _drv.Step(bones, world, ClothClock.GameSeconds, caps[..capCount], windAccel);
+        if (SashDebugOverlay.Enabled)
+        {
+            Span<(Vector3 From, Vector3 Tip, Vector3 CapAxis, float MaxAngle)> dbgLinks = stackalloc (Vector3, Vector3, Vector3, float)[Math.Min(_drv.Links, WeaponSash.MaxBones)];
+            int nDbg = _drv.CopyDebugLinks(a, world, dbgLinks);
+            SashDebugOverlay.Record(dbgLinks[..nDbg], caps[..bodyCapCount], caps[bodyCapCount..capCount]);
+        }
         if (changed) for (int k = 0; k < nb; k++) previous[b0 + k] = bones[b0 + k];   // a jump between back and hands: no smear
         Interlocked.Increment(ref Steps); Interlocked.Increment(ref Shown);
     }
@@ -283,7 +528,7 @@ public sealed class SashChar
     /// (Freeze) holds the hang through a dt of 0; only Hide draws the modelled shape.</summary>
     public static bool Swings(ClothAction a) => a != ClothAction.Hide;
 
-    public (long Steps, long Resets, long Capped) Counters() => _drv is null ? (0, 0, 0) : (_drv.Steps, _drv.Resets, _drv.Capped);
+    public (long Steps, long Resets, long Capped) Counters() => _cord is not null ? (_cord.Steps, _cord.Resets, _cord.Capped) : _drv is null ? (0, 0, 0) : (_drv.Steps, _drv.Resets, _drv.Capped);
 }
 
 /// <summary>The renderer's members the sash reads, found by name (CharState.Attach and its weapon flags, CharacterAsset.Parts, AssetPart).
@@ -335,6 +580,18 @@ public static class SashAccess
             {
                 s_label = Getter<string>(pt, "Label"); s_attachIndex = Getter<int>(pt, "AttachIndex"); s_isWeapon = Getter<bool>(pt, "IsWeapon");
                 var m = pt.GetMethod("ShowsWith", f);
+                // Meitou 0.47: both moved into AssetPart.Showing (PartShowing: IsWeapon, With(...) with the same five arguments)
+                var sf = pt.GetField("Showing", f);
+                if (m is null && sf is not null)
+                {
+                    m = sf.FieldType.GetMethod("With", f);
+                    if (s_isWeapon is null && sf.FieldType.GetProperty("IsWeapon", f) is { } wp && wp.PropertyType == typeof(bool))
+                    {
+                        var o = System.Linq.Expressions.Expression.Parameter(typeof(object), "p");
+                        s_isWeapon = System.Linq.Expressions.Expression.Lambda<Func<object, bool>>(
+                            System.Linq.Expressions.Expression.Property(System.Linq.Expressions.Expression.Field(Cast(o, pt), sf), wp), o).Compile();
+                    }
+                }
                 var ps = m?.GetParameters();
                 if (m is not null && m.ReturnType == typeof(bool) && ps!.Length == 5 && ps[0].ParameterType == typeof(bool) && ps[1].ParameterType == typeof(bool)
                     && ps[2].ParameterType == typeof(int) && ps[3].ParameterType == typeof(bool) && ps[4].ParameterType == typeof(bool))
@@ -342,7 +599,8 @@ public static class SashAccess
                     var o = System.Linq.Expressions.Expression.Parameter(typeof(object), "p");
                     var a = ps.Select(p => System.Linq.Expressions.Expression.Parameter(p.ParameterType, p.Name)).ToArray();
                     s_shows = System.Linq.Expressions.Expression.Lambda<Func<object, bool, bool, int, bool, bool, bool>>(
-                        System.Linq.Expressions.Expression.Call(Cast(o, pt), m, a), [o, .. a]).Compile();
+                        System.Linq.Expressions.Expression.Call(m.DeclaringType == pt || m.DeclaringType!.IsAssignableFrom(pt)
+                            ? Cast(o, pt) : System.Linq.Expressions.Expression.Field(Cast(o, pt), sf!), m, a), [o, .. a]).Compile();
                 }
             }
             var st = GameAccess.CharState;
@@ -350,11 +608,11 @@ public static class SashAccess
         }
         catch (Exception e) { missing.Add("binding (" + e.GetType().Name + ": " + e.Message + ")"); }
         foreach (var (n, m) in new (string, object?)[] { ("CharacterAsset.Parts", s_parts), ("AssetPart.Label", s_label), ("AssetPart.AttachIndex", s_attachIndex),
-                     ("AssetPart.IsWeapon", s_isWeapon), ("AssetPart.ShowsWith(bool, bool, int, bool, bool)", s_shows), ("CharState.WeaponDrawn", s_drawn),
+                     ("AssetPart.IsWeapon / Showing.IsWeapon", s_isWeapon), ("AssetPart.ShowsWith / Showing.With(bool, bool, int, bool, bool)", s_shows), ("CharState.WeaponDrawn", s_drawn),
                      ("CharState.RangedDrawn", s_ranged), ("CharState.BackDrawn", s_back), ("CharState.WeaponsHidden", s_hidden) })
             if (m is null) missing.Add(n);
         if (missing.Count > 0) { s_parts = null; s_shows = null; }
-        Leaf.Log(missing.Count == 0 ? "LEAF weapon sash: the renderer's weapon parts and flags found (CharState.Attach, AssetPart.ShowsWith; typed delegates)"
+        Leaf.Log(missing.Count == 0 ? "LEAF weapon sash: the renderer's weapon parts and flags found (CharState.Attach, AssetPart.ShowsWith or Showing.With; typed delegates)"
                                     : "LEAF weapon sash: OFF, missing " + string.Join(", ", missing));
     }
 
@@ -376,12 +634,18 @@ public static class SashAccess
     }
 
     /// <summary>The weapon part the renderer shows now (WeaponSash.PickVisible over the wearer's cached rows); an index into rows.Items.</summary>
-    public static int Pick(object state, object asset, IReadOnlySet<string> labels, int attachCount, Rows rows)
+    public static int Pick(object state, object asset, IReadOnlySet<string> labels, int attachCount, Rows rows) =>
+        Pick(state, asset, labels, attachCount, rows, out _);
+
+    /// <summary>The weapon part the renderer shows now, plus whether that specific part is drawn in hand (true) or sheathed on the back (false).</summary>
+    public static int Pick(object state, object asset, IReadOnlySet<string> labels, int attachCount, Rows rows, out bool isDrawn)
     {
         if (!ReferenceEquals(rows.Asset, asset)) Fill(rows, asset, labels);
         bool drawn = s_drawn!(state), ranged = s_ranged!(state), back = s_back!(state), hidden = s_hidden!(state);
         var items = rows.Items;
         for (int i = 0; i < items.Length; i++) items[i].Shows = s_shows!(rows.Parts[i], drawn, ranged, 1, back, hidden);
-        return WeaponSash.PickVisible(items, labels, attachCount);
+        int pick = WeaponSash.PickVisible(items, labels, attachCount);
+        isDrawn = pick >= 0 && (drawn || ranged) && !s_shows!(rows.Parts[pick], false, false, 1, true, false);
+        return pick;
     }
 }

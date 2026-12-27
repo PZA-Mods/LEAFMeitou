@@ -22,7 +22,7 @@ namespace PZA.LEAF.Meitou.Cloth;
 
 public enum ClothKind { Skip, Cloth, Pack, Head, Cape, Strips, Hair }   // Hair (2026-12-04): LEAF Hair, a hair / beard slot (HairRig)   // Strips (2026-11-21): armour the class rule keeps still, its strips swing
 
-public sealed record ClothChoice(ClothKind Kind, string Why, int Class = -1, int Material = -1, float LoosePct = -1, string? RuleFrom = null, string? RigMesh = null, bool ForceSheet = false, int PinMode = 0, bool WrapGrids = false);
+public sealed record ClothChoice(ClothKind Kind, string Why, int Class = -1, int Material = -1, float LoosePct = -1, string? RuleFrom = null, string? RigMesh = null, bool ForceSheet = false, int PinMode = 0, bool WrapGrids = false, LeafJsonRules.RuleRegion[]? Regions = null, int Drape = 0);
 
 public static class ClothDecide
 {
@@ -231,18 +231,29 @@ public static class ClothDecide
         // Another code mod may draw a worn part with a mesh it made at run time: part.Mesh is then that mod's own name (no resource lookup
         // finds it), not the record's file. LEAF cannot rig a mesh that is not a file, so the part stays as that mod draws it. Not cached
         // (such names are often new per character and per wound) and logged as one counted rule line, not one line per mesh.
-        if (wornPath is null && GeneratedBy(part) is { } own)
+        // The lookup may answer with that mod's own name too (2026-12-21): what counts is whether there is a file.
+        if (RunTimeMesh.OnDisk(wornPath) is null && GeneratedBy(part) is { } own)
         {
             Interlocked.Increment(ref s_generated);
             var g = new ClothChoice(ClothKind.Skip, GeneratedWhy(part.Mesh, own));
             Leaf.LogRule("cloth choice generated", Strings.Format("log.decide", part.Mesh, part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", g.Why, "-"));
             return g;
         }
-        string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-");
-        return s_choice.GetOrAdd(key, _ =>
+        string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-") + (Patches.Garments.NewCapes ? "|d" : "");
+        bool noFile = false;
+        var choice = s_choice.GetOrAdd(key, _ =>
         {
             ClothChoice c;
             try { c = Decide(part, wornPath, body); }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+            {   // 2026-12-21 (a Linux player's log): the game's lookup named a file that is not on disk (another mod's run-time mesh under a
+                // folder that was never made). Like a generated mesh: it stays as that mod draws it; one counted line, not cached.
+                noFile = true;
+                Interlocked.Increment(ref s_generated);
+                var m = new ClothChoice(ClothKind.Skip, "its mesh file is not on disk (another mod's run-time mesh?): LEAF leaves it as it is drawn");
+                Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
+                return m;
+            }
             catch (Exception e) { c = new ClothChoice(ClothKind.Skip, "decision failed: " + e.GetType().Name + ": " + e.Message); }
             var inv = CultureInfo.InvariantCulture;
             Leaf.Log(Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none",
@@ -250,6 +261,8 @@ public static class ClothDecide
                 c.LoosePct >= 0 ? (100 * c.LoosePct).ToString("0", inv) + "%" : "-"));
             return c;
         });
+        if (noFile) s_choice.TryRemove(key, out _);
+        return choice;
     }
 
     static ClothChoice Decide(CharacterPart part, string? wornPath, SkeletonRig body)
@@ -273,6 +286,10 @@ public static class ClothDecide
         bool force = word == LeafJsonRules.Word.Force;
         if (!k.BoneRoute) return new(ClothKind.Skip, "LEAF.ini: not the bone route (" + k + ")");
         if (wornPath is null) return new(ClothKind.Skip, "worn mesh file not found");
+        // 2b. leaf.json "drape" with the New cape rigs setting on (2026-12-24): the named capes get the drape recipe, always as cloth: the rigid
+        // test, the armour class and the 10% looseness gate are about today's rig (the Cartels poncho reads as rigid, the capes as barely loose)
+        int drape = Patches.Garments.NewCapes ? LeafJsonRules.DrapeOf(rule) : 0;
+        if (drape > 0) return new(ClothKind.Cloth, $"leaf.json \"drape\": \"{rule!.Drape}\": the new cape rig (Settings > Mods, New cape rigs), feel cloth, " + (drape == 4 ? "rides the legs" : "cloak sheet"), 0, 0, RuleFrom: from, ForceSheet: drape != 4, Drape: drape);
         byte[] meshBytes = File.ReadAllBytes(wornPath);
         var mesh = OgreMeshReader.Read(meshBytes);
         // 3. rigid accessory / pack
@@ -281,13 +298,16 @@ public static class ClothDecide
         string domText = string.Format(inv, "{0} bone(s), {1:0}% of the vertices on one bone, {2}", dom.BonesUsed, 100 * dom.TopShare, dom.Source);
         int pinMode = LeafJsonRules.PinModeOf(rule);
         bool wrapGrids = rule?.Wrap == true;
-        if (dom.Rigid && pinMode == 0)
+        var regions = rule?.Regions;
+        bool isPack = IsPack(part);
+        if ((dom.Rigid || isPack) && pinMode == 0)
         {
-            if (IsPack(part) && rule?.RigMesh is null)
+            if (isPack && rule?.RigMesh is null)
             {
-                if (!Patches.Garments.Backpacks) return new(ClothKind.Skip, "rigid pack (" + domText + "); backpack tassels are off in the settings");
-                if (!k.PackSway || !k.PackStraps) return new(ClothKind.Skip, "rigid pack (" + domText + "); PackSway / PackStraps off in LEAF.ini");
-                return new(ClothKind.Pack, "rigid pack (" + domText + "): strap tassels (pack sway itself not yet in Meitou)");
+                if (!Patches.Garments.Backpacks) return new(ClothKind.Skip, (dom.Rigid ? "rigid pack (" : "multi-bone pack (") + domText + "); backpack tassels are off in the settings");
+                if (!k.PackSway || !k.PackStraps) return new(ClothKind.Skip, (dom.Rigid ? "rigid pack (" : "multi-bone pack (") + domText + "); PackSway / PackStraps off in LEAF.ini");
+                if (!dom.Rigid && (regions is null || regions.Length == 0)) return new(ClothKind.Skip, "multi-bone pack (" + domText + "): kept still (not cloth)");
+                return new(ClothKind.Pack, (dom.Rigid ? "rigid pack (" : "multi-bone pack (") + domText + "): strap tassels" + (regions is { Length: > 0 } ? $" + {regions.Length} leaf.json region(s)" : ""), RuleFrom: from, Regions: regions);
             }
             if (rule?.RigMesh is null) return new(ClothKind.Skip, "rigid accessory (" + domText + ")");
         }
@@ -316,7 +336,7 @@ public static class ClothDecide
         }
         bool cloak = rule?.Cloak == true;
         string feel = cls switch { 0 => "cloth", 1 => "light", 2 => "medium", 3 => "heavy", _ => "unknown (light feel)" } + (mat == 2 ? ", chain" : "") + (feelOverride ? " (leaf.json)" : "") + (cloak ? ", cloak sheet" : "") + (pinMode > 0 ? $", pin={rule?.Pin}" : "") + (wrapGrids ? ", wrap" : "");
-        return new(ClothKind.Cloth, (force ? "leaf.json says \"autocloth\": \"force\" (" + from + "); " : rule?.Use == "autocloth" ? "leaf.json asks for auto-cloth; " : "") + "loose garment, feel " + feel, cls, mat, share, from, ForceSheet: cloak, PinMode: pinMode, WrapGrids: wrapGrids);
+        return new(ClothKind.Cloth, (force ? "leaf.json says \"autocloth\": \"force\" (" + from + "); " : rule?.Use == "autocloth" ? "leaf.json asks for auto-cloth; " : "") + "loose garment, feel " + feel, cls, mat, share, from, ForceSheet: cloak, PinMode: pinMode, WrapGrids: wrapGrids, Regions: regions);
     }
 
     /// <summary>ChainRig.cpp ConsiderHeadTails: a hat-slot item gets a rig for its free-hanging tails alone (a hachigane's, a bandana's). The
@@ -407,22 +427,181 @@ public static class LeafJsonRules
     /// <summary>Force: "autocloth": "force" (the whitelist, LeafJson.h AC_RULE_FORCE, 2026-11-21): past the armour-class rule and the 10% gate.
     /// Feel: optional "feel": "cloth" | "light" | "medium" | "heavy" overriding the FCS armour class tuning for forced-cloth garments.
     /// Cloak: optional "cloak": true (2026-11-24): whole-garment draped cloak sheet mode (leaf_rig_params.forceSheet).</summary>
+    public sealed record RuleRegion(int Type, float Lo0, float Lo1, float Lo2, float Hi0, float Hi1, float Hi2);
+    public const int RegionPendulum = 1, RegionSheet = 2, MaxRegions = 8;
+
     public sealed record Rule(string? Mesh, string? Item, string? Use, bool? AutoCloth, string? RigMesh, bool Force = false, string? Feel = null, bool Cloak = false,
                               string[]? Chains = null, string? Preset = null, float? MaxSwing = null,
                               RuleTuning? Tuning = null, IReadOnlyDictionary<string, RuleTuning>? Rigs = null, RuleSpread? Spread = null, RuleFlight? Flight = null,
-                              string? Pin = null, bool Wrap = false, float? Air = null, RuleSash? Sash = null);
+                              string? Pin = null, bool Wrap = false, float? Air = null, RuleSash? Sash = null, RuleRegion[]? Regions = null, float? Trail = null, string? Drape = null);
 
     /// <summary>leaf.json "air" (2026-12-04, the poncho's loft; the user: "I LIKED when it got full loft"): how strongly the XPBD cape solver's
     /// air acts on this item's hand rig (its air density x air), AirMin..AirMax; none = 1 (XPBD's default). The legacy solver ignores it.</summary>
     public const float AirMin = 0.1f, AirMax = 20f;
+    /// <summary>leaf.json "trail" (2026-12-23, the user: the hood strips, horn ribbons "should act like the cape"): how much this item's strips
+    /// (hand-rigged chains) trail behind a running wearer, 0 (none, as before) .. 1; on a grid (a flag) it eases the pull back to the modelled shape. CapeChar.TrailParams / TrailHold.</summary>
+    public const float TrailMin = 0f, TrailMax = 1f;
 
 
-    /// <summary>leaf.json "attach_rig" (2026-11-30, the weapon sash): on a rule whose "mesh" is a WEAPON's mesh, LEAF's own rig mesh hung on that
-    /// weapon (its skeleton: a "Root" knot bone and Rig Convention chains LEAF_chain_*, all in the weapon's frame); "hang" 0..1 how much the
-    /// tails hang with gravity instead of keeping their modelled line along the weapon (default 0.6); "max_swing" 1..90 degrees; "at" [x, y, z]
-    /// moves the knot in the weapon's frame (each within +-50 units); "material" (optional) the string id of a material record for its texture.</summary>
-    public sealed record RuleSash(string Rig, float Hang, float? MaxSwing, System.Numerics.Vector3 At, string? Material = null);
-    public const float SashHangDefault = 0.6f, SashAtMax = 50f;
+    /// <summary>Weapon-frame capsule collider for an "attach_rig" sash rule (Batch 1, 2026-12-20).</summary>
+    public readonly record struct SashCollider(System.Numerics.Vector3 A, System.Numerics.Vector3 B, float Radius);
+
+    /// <summary>Per-link or per-chain-prefix override inside a sash rule's "links" (or state's "links") block.</summary>
+    public sealed record SashLinkRule(float? Hang = null, float? MaxSwing = null, float? Stiffness = null, float? Damping = null,
+                                      bool? CapPosed = null, float? Radius = null, float? Wind = null,
+                                      System.Numerics.Vector3? Hinge = null, bool? TwistToGravity = null,
+                                      System.Numerics.Vector3? TwistAxis = null, float? MaxTwist = null, float? TwistStiffness = null)
+    {
+        public bool Any => Hang is not null || MaxSwing is not null || Stiffness is not null || Damping is not null
+                        || CapPosed is not null || Radius is not null || Wind is not null
+                        || Hinge is not null || TwistToGravity is not null || TwistAxis is not null
+                        || MaxTwist is not null || TwistStiffness is not null;
+    }
+
+    /// <summary>State-specific ("back" or "drawn") override on an "attach_rig" sash rule.</summary>
+    public sealed record SashStateRule(float? Hang = null, float? MaxSwing = null, float? Stiffness = null, float? Damping = null,
+                                       bool? CapPosed = null, float? Wind = null, IReadOnlyDictionary<string, SashLinkRule>? Links = null)
+    {
+        public bool Any => Hang is not null || MaxSwing is not null || Stiffness is not null || Damping is not null
+                        || CapPosed is not null || Wind is not null || Links is { Count: > 0 };
+    }
+
+    /// <summary>leaf.json "attach_rig" (2026-11-30, the weapon sash; extended 2026-12-20 Batch 1+2): on a rule whose "mesh" is a WEAPON's mesh,
+    /// LEAF's own rig mesh hung on that weapon (its skeleton: a "Root" knot bone and Rig Convention chains LEAF_chain_*, all in the weapon's
+    /// frame); "hang" 0..1 how much the tails hang with gravity instead of keeping their modelled line along the weapon (default 0.6);
+    /// "max_swing" 1..175 degrees; "at" [x, y, z] moves the knot in the weapon's frame (each within +-50 units); "material" (optional) the
+    /// string id of a material record for its texture; optional "cap_axis" ("hang" | "posed"), "stiffness" 0..1, "damping" 0.05..2, "radius"
+    /// 0..5, "collide_links" bool, "colliders" weapon-frame capsules, "auto_collider" bool, "wind" 0..4, "settle" 0..2 seconds, "links"
+    /// per-link/prefix overrides (including "hinge", "twist_to_gravity", "twist_axis", "max_twist", "twist_stiffness"), and "back" / "drawn"
+    /// state overrides; "follow": "sheath" (2026-12-22) keeps the sash on the scabbard when the blade is drawn (default "weapon": it goes
+    /// with the blade into the hand); "collide_body": false (2026-12-22) lets it ignore the body's capsules (a small tassel on a scabbard worn
+    /// against the back or hip lies inside them and would be pushed out sideways for good), its own "colliders" still count.
+    /// "keep_side": true, for a cord held at both ends (LEAF_cord_* bones, SashCord): it and its tassels stay on the side of the "colliders" they
+    /// were modelled on, never between a scabbard and the wearer. Such a cord reads hang, damping (default 0.12), wind, radius and colliders;
+    /// max_swing, stiffness and links are for hanging chains.</summary>
+    public sealed record RuleSash(string Rig, float Hang, float? MaxSwing, System.Numerics.Vector3 At, string? Material = null,
+                                  bool CapPosed = false, float? Stiffness = null, float? Damping = null, float Radius = 0f,
+                                  bool? CollideLinks = null, SashCollider[]? Colliders = null, bool AutoCollider = false, float Wind = 0f,
+                                  IReadOnlyDictionary<string, SashLinkRule>? Links = null, SashStateRule? Back = null, SashStateRule? Drawn = null,
+                                  float Settle = 0f, bool FollowSheath = false, bool CollideBody = true, bool KeepSide = false)
+    {
+        public bool UseLinkCollision => CollideLinks ?? ((Colliders is { Length: > 0 }) || AutoCollider || Radius > 0f);
+    }
+    public const float SashHangDefault = 0.6f, SashAtMax = 50f, SashMaxSwing = 175f, SashRadiusMax = 5f, SashWindMax = 4f,
+                       SashDampingMin = 0.05f, SashDampingMax = 2f, SashColliderCoordMax = 200f, SashColliderRadiusMin = 0.01f, SashColliderRadiusMax = 20f,
+                       SashMaxTwist = 180f, SashSettleMax = 2f;
+    public const int SashMaxColliders = 16, SashMaxLinkRules = 64;
+
+    static float? SashNum(JsonElement o, string key, float lo, float hi) =>
+        o.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && double.IsFinite(v.GetDouble())
+            ? Math.Clamp((float)v.GetDouble(), lo, hi) : null;
+
+    static bool TryVec3(JsonElement o, string key, float limit, out System.Numerics.Vector3 v)
+    {
+        v = System.Numerics.Vector3.Zero;
+        if (!o.TryGetProperty(key, out var a) || a.ValueKind != JsonValueKind.Array || a.GetArrayLength() != 3) return false;
+        float x = 0, y = 0, z = 0; int i = 0;
+        foreach (var e in a.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Number || !double.IsFinite(e.GetDouble())) return false;
+            float f = Math.Clamp((float)e.GetDouble(), -limit, limit);
+            if (i == 0) x = f; else if (i == 1) y = f; else z = f;
+            i++;
+        }
+        v = new System.Numerics.Vector3(x, y, z);
+        return true;
+    }
+
+    static bool TryCapAxis(JsonElement o, out bool? capPosed, out string? why)
+    {
+        capPosed = null; why = null;
+        if (!o.TryGetProperty("cap_axis", out var c)) return true;
+        if (c.ValueKind != JsonValueKind.String) { why = "\"cap_axis\" must be \"hang\" or \"posed\""; return false; }
+        string s = (c.GetString() ?? "").Trim();
+        if (s.Equals("hang", StringComparison.OrdinalIgnoreCase)) { capPosed = false; return true; }
+        if (s.Equals("posed", StringComparison.OrdinalIgnoreCase)) { capPosed = true; return true; }
+        why = "\"cap_axis\" must be \"hang\" or \"posed\"";
+        return false;
+    }
+
+    static SashCollider[]? ParseSashColliders(JsonElement it, out string? why)
+    {
+        why = null;
+        if (!it.TryGetProperty("colliders", out var arr)) return null;
+        if (arr.ValueKind != JsonValueKind.Array) { why = "\"colliders\" must be an array"; return null; }
+        var list = new List<SashCollider>();
+        foreach (var e in arr.EnumerateArray())
+        {
+            if (list.Count >= SashMaxColliders) break;
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            if (!TryVec3(e, "a", SashColliderCoordMax, out var a) || !TryVec3(e, "b", SashColliderCoordMax, out var b)) continue;
+            if (SashNum(e, "r", SashColliderRadiusMin, SashColliderRadiusMax) is not float r) continue;
+            list.Add(new SashCollider(a, b, r));
+        }
+        return list.Count > 0 ? list.ToArray() : null;
+    }
+
+    static bool TryUnitAxis(JsonElement o, string key, out System.Numerics.Vector3? axis, out string? why)
+    {
+        axis = null; why = null;
+        if (!o.TryGetProperty(key, out _)) return true;
+        if (!TryVec3(o, key, 100f, out var v) || v.LengthSquared() < 1e-6f)
+        { why = $"\"{key}\" must be a non-zero [x, y, z] vector"; return false; }
+        axis = System.Numerics.Vector3.Normalize(v);
+        return true;
+    }
+
+    static IReadOnlyDictionary<string, SashLinkRule>? ParseSashLinks(JsonElement parent, out string? why)
+    {
+        why = null;
+        if (!parent.TryGetProperty("links", out var obj)) return null;
+        if (obj.ValueKind != JsonValueKind.Object) { why = "\"links\" must be an object"; return null; }
+        var d = new Dictionary<string, SashLinkRule>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in obj.EnumerateObject())
+        {
+            if (d.Count >= SashMaxLinkRules) break;
+            if (p.Name.Length == 0 || p.Name.StartsWith('_') || p.Value.ValueKind != JsonValueKind.Object) continue;
+            if (!TryCapAxis(p.Value, out var cp, out why)) return null;
+            if (!TryUnitAxis(p.Value, "hinge", out var hinge, out why)) return null;
+            if (!TryUnitAxis(p.Value, "twist_axis", out var twistAxis, out why)) return null;
+            bool? twistToGrav = p.Value.TryGetProperty("twist_to_gravity", out var tg) && tg.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? tg.GetBoolean() : null;
+            var lr = new SashLinkRule(
+                SashNum(p.Value, "hang", 0f, 1f),
+                SashNum(p.Value, "max_swing", 1f, SashMaxSwing),
+                SashNum(p.Value, "stiffness", 0f, 1f),
+                SashNum(p.Value, "damping", SashDampingMin, SashDampingMax),
+                cp,
+                SashNum(p.Value, "radius", 0f, SashRadiusMax),
+                SashNum(p.Value, "wind", 0f, SashWindMax),
+                hinge,
+                twistToGrav,
+                twistAxis,
+                SashNum(p.Value, "max_twist", 0f, SashMaxTwist),
+                SashNum(p.Value, "twist_stiffness", 0f, 1f));
+            if (lr.Any) d[p.Name] = lr;
+        }
+        return d.Count > 0 ? d : null;
+    }
+
+    static SashStateRule? ParseSashState(JsonElement it, string key, out string? why)
+    {
+        why = null;
+        if (!it.TryGetProperty(key, out var o)) return null;
+        if (o.ValueKind != JsonValueKind.Object) { why = $"\"{key}\" must be an object"; return null; }
+        if (!TryCapAxis(o, out var cp, out why)) return null;
+        var links = ParseSashLinks(o, out why);
+        if (why is not null) return null;
+        var st = new SashStateRule(
+            SashNum(o, "hang", 0f, 1f),
+            SashNum(o, "max_swing", 1f, SashMaxSwing),
+            SashNum(o, "stiffness", 0f, 1f),
+            SashNum(o, "damping", SashDampingMin, SashDampingMax),
+            cp,
+            SashNum(o, "wind", 0f, SashWindMax),
+            links);
+        return st.Any ? st : null;
+    }
 
     /// <summary>The "attach_rig" block of one leaf.json item (pure; the fuzz drives it). Null + why = the rule is dropped; null + no why = none.
     /// It needs "mesh" (the weapon's) and goes without rig_mesh / chains / use / "autocloth": "force"; the rig name is a .mesh file name.</summary>
@@ -445,9 +624,7 @@ public static class LeafJsonRules
             if (h.ValueKind != JsonValueKind.Number || !double.IsFinite(h.GetDouble())) { why = "\"hang\" must be a number 0..1"; return null; }
             hang = Math.Clamp((float)h.GetDouble(), 0f, 1f);
         }
-        float? swing = null;
-        if (it.TryGetProperty("max_swing", out var s) && s.ValueKind == JsonValueKind.Number && double.IsFinite(s.GetDouble()))
-            swing = Math.Clamp((float)s.GetDouble(), 1f, 90f);
+        float? swing = SashNum(it, "max_swing", 1f, SashMaxSwing);
         var at = System.Numerics.Vector3.Zero;
         if (it.TryGetProperty("at", out var a))
         {
@@ -456,8 +633,33 @@ public static class LeafJsonRules
             var v = a.EnumerateArray().Select(e => Math.Clamp((float)e.GetDouble(), -SashAtMax, SashAtMax)).ToArray();
             at = new System.Numerics.Vector3(v[0], v[1], v[2]);
         }
+        if (!TryCapAxis(it, out var capPosed, out why)) return null;
+        var colliders = ParseSashColliders(it, out why);
+        if (why is not null) return null;
+        var links = ParseSashLinks(it, out why);
+        if (why is not null) return null;
+        var back = ParseSashState(it, "back", out why);
+        if (why is not null) return null;
+        var drawn = ParseSashState(it, "drawn", out why);
+        if (why is not null) return null;
+        float? stiffness = SashNum(it, "stiffness", 0f, 1f);
+        float? damping = SashNum(it, "damping", SashDampingMin, SashDampingMax);
+        float radius = SashNum(it, "radius", 0f, SashRadiusMax) ?? 0f;
+        bool? collideLinks = it.TryGetProperty("collide_links", out var cl) && cl.ValueKind is JsonValueKind.True or JsonValueKind.False ? cl.GetBoolean() : null;
+        bool autoCol = it.TryGetProperty("auto_collider", out var au) && au.ValueKind == JsonValueKind.True;
+        float wind = SashNum(it, "wind", 0f, SashWindMax) ?? 0f;
+        float settle = SashNum(it, "settle", 0f, SashSettleMax) ?? 0f;
         string? mat = it.TryGetProperty("material", out var mt) && mt.ValueKind == JsonValueKind.String && mt.GetString() is { Length: > 0 and <= 200 } ms2 ? ms2 : null;
-        return new RuleSash(rig, hang, swing, at, mat);
+        bool sheath = false;
+        if (it.TryGetProperty("follow", out var fo))
+        {
+            string? fs = fo.ValueKind == JsonValueKind.String ? fo.GetString() : null;
+            if (string.Equals(fs, "sheath", StringComparison.OrdinalIgnoreCase)) sheath = true;
+            else if (!string.Equals(fs, "weapon", StringComparison.OrdinalIgnoreCase)) { why = "\"follow\" must be \"weapon\" or \"sheath\""; return null; }
+        }
+        return new RuleSash(rig, hang, swing, at, mat, capPosed ?? false, stiffness, damping, radius, collideLinks, colliders, autoCol, wind, links, back, drawn, settle, sheath,
+            !(it.TryGetProperty("collide_body", out var cb) && cb.ValueKind == JsonValueKind.False),
+            it.TryGetProperty("keep_side", out var ks) && ks.ValueKind == JsonValueKind.True);
     }
 
     /// <summary>leaf.json "chains" (body chains, LeafJson.h): 1..8 bone-name prefixes, each 1..47 characters from A-Z a-z 0-9 _ -, case ignored, no
@@ -582,12 +784,47 @@ public static class LeafJsonRules
         }
         return new RuleFlight(Num(f, "ease", 0.02f, 10) ?? 0.3f, hoverHz, hoverDeg, cruiseHz, cruiseDeg, from, to, cruise, dive);
     }
+    /// <summary>leaf.json "drape" (AutoRig.h DrapeRecipeOf): 1 straw, 2 cape, 3 overlay, 4 skirt; 0 = none, and never for an item with a hand rig
+    /// (the user, 2026-12-23: what is hand-rigged stays as it is).</summary>
+    public static int DrapeOf(Rule? r) => r is null || r.RigMesh is not null ? 0 : r.Drape switch { "straw" => 1, "cape" => 2, "overlay" => 3, "skirt" => 4, _ => 0 };
+    /// <summary>The word of one item, lower-cased; null when it is missing, not a string or unknown (pure; the fuzz drives it).</summary>
+    public static string? DrapeWord(JsonElement it) =>
+        it.ValueKind == JsonValueKind.Object && it.TryGetProperty("drape", out var d) && d.ValueKind == JsonValueKind.String
+            ? d.GetString()!.ToLowerInvariant() switch { "straw" => "straw", "cape" => "cape", "overlay" => "overlay", "skirt" => "skirt", _ => null } : null;
+
     /// <summary>leaf.json "pin" (auto-rig v2, LeafJson.h PinModeOf): 0 legacy, 1 auto, 2 top, 3 rigid.</summary>
     public static int PinModeOf(Rule? r) => r?.Pin switch { "auto" => 1, "top" => 2, "rigid" => 3, _ => 0 };
 
     /// <summary>"pin" / "wrap" of one leaf.json item, as LeafJson.h reads them (pure; the fuzz drives it): a pin must be a non-empty string,
     /// kept lower-cased when it is auto / top / rigid, else warned about and ignored; a wrap must be true or false. False = the item is
     /// dropped (why says it); an ignored pin comes back as null with a warning.</summary>
+    static RuleRegion[]? RegionsOf(JsonElement it)
+    {
+        if (!it.TryGetProperty("regions", out var arr) || arr.ValueKind != JsonValueKind.Array) return null;
+        var list = new List<RuleRegion>();
+        foreach (var e in arr.EnumerateArray())
+        {
+            if (list.Count >= MaxRegions || e.ValueKind != JsonValueKind.Object) continue;
+            if (!e.TryGetProperty("type", out var tv) || tv.ValueKind != JsonValueKind.String) continue;
+            int t = tv.GetString()!.ToLowerInvariant() switch { "pendulum" => RegionPendulum, "sheet" => RegionSheet, _ => 0 };
+            if (t == 0) continue;
+            if (!e.TryGetProperty("box", out var bv) || bv.ValueKind != JsonValueKind.Array || bv.GetArrayLength() != 6) continue;
+            var vals = new float[6]; int vi = 0; bool ok = true;
+            foreach (var b in bv.EnumerateArray())
+            {
+                if (b.ValueKind != JsonValueKind.Number) { ok = false; break; }
+                vals[vi++] = Math.Clamp((float)b.GetDouble(), -1000f, 1000f);
+            }
+            if (!ok) continue;
+            float x0 = Math.Min(vals[0], vals[3]), x1 = Math.Max(vals[0], vals[3]);
+            float y0 = Math.Min(vals[1], vals[4]), y1 = Math.Max(vals[1], vals[4]);
+            float z0 = Math.Min(vals[2], vals[5]), z1 = Math.Max(vals[2], vals[5]);
+            if (!(x1 - x0 > 1e-3f && y1 - y0 > 1e-3f && z1 - z0 > 1e-3f)) continue;
+            list.Add(new RuleRegion(t, x0, y0, z0, x1, y1, z1));
+        }
+        return list.Count > 0 ? list.ToArray() : null;
+    }
+
     public static bool ParsePinWrap(JsonElement it, out string? pin, out bool wrap, out string? why, out string? warning)
     {
         pin = null; wrap = false; why = null; warning = null;
@@ -673,7 +910,7 @@ public static class LeafJsonRules
                         { Leaf.Log(Strings.Format("log.leafjson_pin_bad", label, pwWhy ?? "")); continue; }
                         if (pwWarn is not null) Leaf.Log(Strings.Format("log.leafjson_pin_bad", label, pwWarn));
                         rules.Add(new Rule(mesh, S("item"), use, auto, S("rig_mesh"), force, feel, cloak, chains, S("preset")?.ToLowerInvariant(), maxSwing, TuningOf(it), RigsOf(it), spread, FlightOf(it, label, spread),
-                                           pin, wrap, Num(it, "air", AirMin, AirMax), sash));
+                                           pin, wrap, Num(it, "air", AirMin, AirMax), sash, RegionsOf(it), Num(it, "trail", TrailMin, TrailMax), DrapeWord(it)));
                     }
                 list.Add(new FileRules(label, rules));
                 Leaf.Log(Strings.Format("log.leafjson", label, rules.Count, rules.Count(r => r.RigMesh is not null)));
@@ -689,6 +926,12 @@ public static class LeafJsonRules
         // LEAF's own built-in list (the plugin's mods\LEAF\leaf.json, shipped in this mod's folder too) comes FIRST = lowest rank, like the
         // plugin (ChainRig.cpp LoadLeafFilesInner): a garment's own mod always wins. The LEAF / LEAFMeitou entries of mods.cfg are skipped.
         if (Leaf.Folder.Length > 0 && File.Exists(Path.Combine(Leaf.Folder, "leaf.json"))) yield return ("LEAF/leaf.json (built-in)", Path.Combine(Leaf.Folder, "leaf.json"));
+        foreach (var f in ModFiles("leaf.json")) yield return f;
+    }
+
+    /// <summary>The file <paramref name="file"/> of every enabled mod that has one, in load order (label, path); LEAF's own folders are skipped.</summary>
+    internal static IEnumerable<(string, string)> ModFiles(string file)
+    {
         string cfg = Path.Combine(Leaf.KenshiDir, "data", "mods.cfg");
         if (Leaf.KenshiDir.Length == 0 || !File.Exists(cfg)) yield break;
         string workshop = Path.GetFullPath(Path.Combine(Leaf.KenshiDir, "..", "..", "workshop", "content", "233860"));
@@ -696,11 +939,11 @@ public static class LeafJsonRules
         {
             string name = Path.GetFileNameWithoutExtension(line.Trim());
             if (name.Length == 0 || name.Equals("LEAF", StringComparison.OrdinalIgnoreCase) || name.Equals("LEAFMeitou", StringComparison.OrdinalIgnoreCase)) continue;
-            string local = Path.Combine(Leaf.KenshiDir, "mods", name, "leaf.json");
-            if (File.Exists(local)) { yield return (name + "/leaf.json", local); continue; }
+            string local = Path.Combine(Leaf.KenshiDir, "mods", name, file);
+            if (File.Exists(local)) { yield return (name + "/" + file, local); continue; }
             if (!Directory.Exists(workshop)) continue;
             foreach (var dir in Directory.EnumerateDirectories(workshop))
-                if (File.Exists(Path.Combine(dir, name + ".mod")) && File.Exists(Path.Combine(dir, "leaf.json"))) { yield return (name + "/leaf.json (Workshop)", Path.Combine(dir, "leaf.json")); break; }
+                if (File.Exists(Path.Combine(dir, name + ".mod")) && File.Exists(Path.Combine(dir, file))) { yield return (name + "/" + file + " (Workshop)", Path.Combine(dir, file)); break; }
         }
     }
 

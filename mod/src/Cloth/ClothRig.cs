@@ -34,6 +34,8 @@ public sealed class ClothRig
     public float CoverageMean = -1;     // mean cloth share of the rig mesh's vertices (-1: not measured)
     public int Kind;                    // leafcore's rig kind: 0 garment, 1 pack (strap tassels + bag colliders), 2 head (tails only; ABI 9)
     public int ArmourClass = -1, ArmourMaterial = -1;   // the item's class / material the rig was tuned with (-1 unknown)
+    /// <summary>The drape recipe this rig was made with (leaf.json "drape", New cape rigs setting; 0 none).</summary>
+    public int Drape;
     public bool Pack => Kind == LeafCore.KindPack;
     public bool Head => Kind == LeafCore.KindHead;
     public byte[] RigMeshBytes = [];    // the rig mesh as leafcore wrote it (cloth bones at nb..), for a shifted copy
@@ -110,13 +112,52 @@ public static class RigStore
 
     public static int ClothRigs => s_cloth.Count(p => p.Value.IsValueCreated && p.Value.Value is not null);
 
+    /// <summary>During live gameplay (after initial load), warm unseen auto-rig garments on a single low-priority background thread
+    /// instead of stalling the render/build thread for 40-250 ms per new mesh on large armor overhauls (e.g. KUO).
+    /// Disabled automatically during title screen, initial save load, and offline checks (ClothClock.SetForCheck).</summary>
+    public static bool AsyncDuringPlay = true;
+    static readonly ConcurrentDictionary<string, byte> s_bgQueued = new(StringComparer.OrdinalIgnoreCase);
+    static readonly BlockingCollection<Lazy<ClothRig?>> s_bgQueue = new(64);
+    static int s_bgStarted;
+
+    static void EnqueueBackground(string key, Lazy<ClothRig?> lazy, string wornPath)
+    {
+        if (!s_bgQueued.TryAdd(key, 0)) return;
+        if (Interlocked.CompareExchange(ref s_bgStarted, 1, 0) == 0)
+        {
+            var th = new Thread(() =>
+            {
+                foreach (var item in s_bgQueue.GetConsumingEnumerable())
+                {
+                    try { _ = item.Value; }
+                    catch (Exception e) { Leaf.Exception("autorig bg", e); }
+                }
+            })
+            { Name = "LEAF-AutoRig-BG", IsBackground = true, Priority = ThreadPriority.BelowNormal };
+            th.Start();
+        }
+        if (s_bgQueue.TryAdd(lazy))
+            Leaf.LogRule("autorig bg", $"LEAF auto-rig: warming '{Path.GetFileName(wornPath)}' in the background (no frame hitch)");
+        else s_bgQueued.TryRemove(key, out _);   // the queue is full: asked again at the next build (it stayed "queued" and was never rigged)
+    }
+
     /// <summary>The garment's rig (made once per worn mesh + body skeleton; null when leafcore says no, logged).</summary>
     /// <summary>kind: LeafCore.KindGarment / KindPack / KindHead (leaf_settings_from_ini's kind, ABI 9).</summary>
     /// <param name="find">the game's resource lookup (CharacterRigs.Find) for the skeleton the worn mesh links; null = the garment's own folder only.</param>
     public static ClothRig? Cloth(string wornPath, string bodySkelName, string bodySkelPath, int kind = LeafCore.KindGarment, int armourClass = -1, int armourMaterial = -1,
-                                  Func<string, string?>? find = null, bool forceSheet = false, int pinMode = 0, bool wrapGrids = false) =>
-        s_cloth.GetOrAdd(wornPath + "|" + bodySkelName + "|k" + kind + "|" + armourClass + "|" + armourMaterial + (forceSheet ? "|fs" : "") + (pinMode > 0 ? "|p" + pinMode : "") + (wrapGrids ? "|wr" : ""),
-            _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial, find, forceSheet, pinMode, wrapGrids))).Value;
+                                  Func<string, string?>? find = null, bool forceSheet = false, int pinMode = 0, bool wrapGrids = false, LeafJsonRules.RuleRegion[]? regions = null, int drape = 0)
+    {
+        string key = wornPath + "|" + bodySkelName + "|k" + kind + "|" + armourClass + "|" + armourMaterial + (forceSheet ? "|fs" : "") + (pinMode > 0 ? "|p" + pinMode : "") + (wrapGrids ? "|wr" : "") + (regions is { Length: > 0 } ? "|rg" + regions.Length : "") + (drape > 0 ? "|dr" + drape : "");
+        var lazy = s_cloth.GetOrAdd(key,
+            _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial, find, forceSheet, pinMode, wrapGrids, regions, drape)));
+        if (lazy.IsValueCreated) return lazy.Value;
+        if (AsyncDuringPlay && ClothClock.Fed && !ClothClock.OnTitle && ClothClock.Frames > 30)
+        {
+            EnqueueBackground(key, lazy, wornPath);
+            return null;
+        }
+        return lazy.Value;
+    }
 
     /// <summary>The skeleton the worn mesh links, when it is not the body's: (link name, file bytes). The plugin (AutoClothBones.cpp) reads it
     /// through Kenshi's resource system and the sandbox from the garment's folder; leafcore then maps the garment's weights to the body by bone
@@ -158,7 +199,7 @@ public static class RigStore
         return table.GetOrAdd(key, _ => new Lazy<ExtRig?>(() => MakeExt(body, list, bl, extras))).Value;
     }
 
-    static unsafe ClothRig? MakeCloth(string wornPath, string bodySkelName, string bodySkelPath, int kind, int armourClass, int armourMaterial, Func<string, string?>? find, bool forceSheet = false, int pinMode = 0, bool wrapGrids = false)
+    static unsafe ClothRig? MakeCloth(string wornPath, string bodySkelName, string bodySkelPath, int kind, int armourClass, int armourMaterial, Func<string, string?>? find, bool forceSheet = false, int pinMode = 0, bool wrapGrids = false, LeafJsonRules.RuleRegion[]? regions = null, int drape = 0)
     {
         bool pack = kind == LeafCore.KindPack;
         string worn = Path.GetFileName(wornPath);
@@ -187,11 +228,22 @@ public static class RigStore
         if (forceSheet) prm.ForceSheet = 1;
         if (pinMode > 0) prm.PinMode = pinMode;
         if (wrapGrids) prm.WrapGrids = 1;
+        if (drape > 0) prm.Drape = drape;
+        if (regions is { Length: > 0 })
+        {
+            int nr = Math.Min(regions.Length, LeafJsonRules.MaxRegions);
+            prm.RegionCount = nr;
+            for (int ri = 0; ri < nr; ri++)
+            {
+                var r = regions[ri];
+                prm.Regions.Set(ri, new LeafRigRegion { Type = r.Type, Lo0 = r.Lo0, Lo1 = r.Lo1, Lo2 = r.Lo2, Hi0 = r.Hi0, Hi1 = r.Hi1, Hi2 = r.Hi2 });
+            }
+        }
         if (pack && prm.PackStraps == 0) { prm.PackStraps = 1; Leaf.Log(Strings.Format("log.rig_override", worn, "packStraps 0 -> 1 (a backpack: strap tassels only)")); }
 
         // Per-garment rig params (Garments.ParamOverride): the poncho is a shoulder garment, cloth from the chest down (fromY 6).
         if (Patches.Garments.ParamOverride(worn, ref prm) is { } why0) Leaf.Log(Strings.Format("log.rig_override", worn, why0));
-        if (Patches.Garments.TuningOverride(worn, ref tun) is { } why1) Leaf.Log(Strings.Format("log.rig_override", worn, why1));
+        if (Patches.Garments.TuningOverride(worn, ref tun, drape) is { } why1) Leaf.Log(Strings.Format("log.rig_override", worn, why1));
 
         nint rig;
         fixed (byte* gf = LeafCore.Z(worn), bn = LeafCore.Z(bodySkelName), cd = LeafCore.Z(Leaf.CacheDir), pm = mesh, ps = skel,
@@ -256,7 +308,7 @@ public static class RigStore
             WornName = worn, WornPath = wornPath, BodySkelName = bodySkelName, BodySkelPath = bodySkelPath, Stem = stem, RigMeshPath = meshPath,
             RigSkeletonPath = skelPath, Handle = rig, Nb = info.BodyBones, Nc = info.ClothBones, Grids = info.Grids, Chains = info.Chains,
             HangLen = info.HangLen, ClothNames = names, Skeleton = skeleton, Tuning = tun, Thigh = thigh, WornMesh = fbWorn, RigMesh = fbRig,
-            Kind = kind, ArmourClass = armourClass, ArmourMaterial = armourMaterial, RigMeshBytes = rigMesh,
+            Kind = kind, ArmourClass = armourClass, ArmourMaterial = armourMaterial, RigMeshBytes = rigMesh, Drape = drape,
         };
         Leaf.Log(Strings.Format("log.rig_made", worn, stem, info.BodyBones, info.ClothBones, info.Grids, info.Chains, info.FromCache != 0 ? "cache" : "generated",
             info.MsTotal.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture),
@@ -279,6 +331,10 @@ public static class RigStore
         File.WriteAllBytes(tmp, bytes);
         File.Move(tmp, path, overwrite: true);
     }
+
+    static readonly Lazy<System.Reflection.MethodInfo?> s_withExtraBones = new(() => typeof(SkeletonRig).GetMethod("WithExtraBones", [typeof(IReadOnlyList<OgreBone>)]));
+    /// <summary>Extended rigs made by Meitou's WithExtraBones / by hand (the 5 s line's proof of which path runs).</summary>
+    public static int ExtByMeitou, ExtByHand;
 
     static ExtRig? MakeExt(SkeletonRig body, ClothRig[] cloths, BeadSpec[] beads, BodyExtrasSpec? extras = null)
     {
@@ -399,6 +455,11 @@ public static class RigStore
             baseH += bs.Bones.Length;
         }
 
+        // Every added bone needs a name of its own (2026-12-21, a player's log): hair and beard both began at LEAF_hair_00_0, so Meitou's
+        // WithExtraBones refused every long hair + beard and the hand-made rig (no linked animations: the A-pose) stood in. Bones go by handle,
+        // so a new name changes nothing else; the convention's own name still tells the group and the pinned row.
+        var ownNames = clothBones.Select(b => b.Name).ToArray();
+        int renamed = UniqueNames(clothBones, bodyHandle.Keys);
         var ext = new OgreSkeleton { Version = body.Skeleton.Version, StoredBlendMode = body.Skeleton.StoredBlendMode };
         ext.Bones.AddRange(body.Skeleton.Bones);
         ext.Bones.AddRange(clothBones);
@@ -408,7 +469,20 @@ public static class RigStore
         string linkedHow = "reflection";
         try { linked = Game.GameAccess.RigLinked?.GetValue(body) as IReadOnlyList<Lazy<OgreSkeleton?>>; } catch { linked = null; }
         if (linked is null) { linkedHow = "NONE (SkeletonRig._linked not readable: clips only from the body skeleton itself)"; linked = []; }
-        var rig = new SkeletonRig(ext, linked);
+        // 2026-12-21 (a player: every character LEAF acts on walks in A-pose on a mod's 60-bone finger skeletons): a rig made by hand here
+        // lost the body rig's link reader and preprocess flags (private; only _linked was copied). A skeleton whose FILE links its animations
+        // (Meitou follows those since 2026-11-25: finger skeletons have 3 clips of their own and link the rest) then found no clip on the
+        // extended rig: no posture layer re-resolved (R3: 0/3), no walk, the bind pose. Meitou's own SkeletonRig.WithExtraBones (2026-12-01)
+        // keeps all three; the hand-made rig stays for an older Meitou, or when it refuses our bones (logged).
+        SkeletonRig? made = null;
+        if (s_withExtraBones.Value is { } web)
+        {
+            try { made = web.Invoke(body, [clothBones]) as SkeletonRig; if (made is not null) { linkedHow = "Meitou's WithExtraBones: links, link reader and preprocess flags kept"; Interlocked.Increment(ref ExtByMeitou); } }
+            catch (Exception e) { Leaf.LogRule("with extra bones", $"LEAF rig: Meitou's WithExtraBones refused {who} ({(e.InnerException ?? e).Message}): the hand-made rig stands in (a skeleton file's own animation links are not followed)"); }
+        }
+        else linkedHow += "; no SkeletonRig.WithExtraBones on this Meitou: a skeleton file's own animation links are not followed";
+        if (made is null) Interlocked.Increment(ref ExtByHand);
+        var rig = made ?? new SkeletonRig(ext, linked);
         if (rig.BoneCount != nb + nc) { Skip($"extended rig has {rig.BoneCount} bones, expected {nb + nc}"); return null; }
 
         // leaf-dump labels: group (grid / chain) by the Rig Convention name without its _r<row>_c<col> / _<link> tail.
@@ -421,9 +495,9 @@ public static class RigStore
             parentName[h] = p >= 0 ? rig.ByHandle[p]!.Name : "";
             // pinned = the bones that hang the cloth on the body: a grid's row 0, a chain's first link (by the Rig Convention name; the
             // generated skeleton parents every cloth bone to its anchor body bone, so the parent cannot tell)
-            pinned[h] = h >= nb && IsPinnedName(rig.ByHandle[h]!.Name);
+            pinned[h] = h >= nb && IsPinnedName(ownNames[h - nb]);
             if (h < nb) { group[h] = -1; continue; }
-            string g = GroupOf(rig.ByHandle[h]!.Name);
+            string g = GroupOf(ownNames[h - nb]);
             int gi = groupName.IndexOf(g);
             if (gi < 0) { gi = groupName.Count; groupName.Add(g); }
             group[h] = gi;
@@ -435,9 +509,27 @@ public static class RigStore
         ByRig.AddOrUpdate(rig, er);
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         Leaf.Log(Strings.Format("log.rig_ext", cloths.Length > 0 ? cloths[0].BodySkelName : "body", string.Join(" + ", cloths.Select(c => Path.GetFileName(c.RigSkeletonPath)).Concat(bsegs.Select(b => b.Spec.Kind + " beads"))), nb, nc, nb + nc,
-            match, dpos.ToString("0.######", inv), (drot * 180 / MathF.PI).ToString("0.####", inv), body.Skeleton.Animations.Count, linked.Count, linkedHow,
+            match, dpos.ToString("0.######", inv), (drot * 180 / MathF.PI).ToString("0.####", inv), body.Skeleton.Animations.Count, linked.Count, linkedHow + (renamed > 0 ? $"; {renamed} bone(s) renamed, their names were taken" : ""),
             dpos > 1e-3f || drot > 1e-3f ? " WARNING: bind differs above 1e-3 (F-b will fail)" : ""));
         return er;
+    }
+
+    /// <summary>Gives a bone whose name is taken (by the body or an earlier bone) the first free "name~2", "name~3"...; returns how many.</summary>
+    internal static int UniqueNames(List<OgreBone> bones, IEnumerable<string> taken)
+    {
+        var used = new HashSet<string>(taken, StringComparer.Ordinal);
+        int renamed = 0;
+        for (int i = 0; i < bones.Count; i++)
+        {
+            var b = bones[i];
+            if (used.Add(b.Name)) continue;
+            int n = 2;
+            while (!used.Add($"{b.Name}~{n}")) n++;
+            bones[i] = new OgreBone { Name = $"{b.Name}~{n}", Handle = b.Handle, Parent = b.Parent, Position = b.Position, Orientation = b.Orientation,
+                Scale = b.Scale, HasScale = b.HasScale };
+            renamed++;
+        }
+        return renamed;
     }
 
     /// <summary>A grid bone of row 0 ("..._r0_c&lt;n&gt;") or a chain's first link ("..._00" / "..._01").</summary>

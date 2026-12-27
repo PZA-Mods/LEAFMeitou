@@ -4,6 +4,7 @@
 // subcommands, which anyone may run, in single player, on a listen host and on a joined player's replica alike:
 //   leaf help     the subcommands and where to read more
 //   leaf status   version, on / off, the session (single player or a joined game), the clock, and the rigs, drivers, steps and faults
+//   leaf sash     developer: the weapon sash debug overlay on / off, on this player's own screen
 // No on / off / reset / reload for admins: there is nothing world-side to switch or clear (the mod's own settings page switches LEAF for the
 // player who changes it). Registered beside leaf-dump on Meitou's dev console (HostPatches.Register).
 using System.Globalization;
@@ -17,8 +18,8 @@ namespace PZA.LEAF.Meitou.Cloth;
 public static class LeafConsole
 {
     public const string Name = "leaf";
-    public const string Usage = "leaf help | leaf status";
-    public const string Help = "LEAF for Meitou: 'leaf status' shows LEAF's version, session, clock and its rigs, drivers, steps and faults; 'leaf help' lists the subcommands. Both are read-only and anyone may run them.";
+    public const string Usage = "leaf help | leaf status | leaf sash";
+    public const string Help = "LEAF for Meitou: 'leaf status' shows LEAF's version, session, clock and its rigs, drivers, steps and faults; 'leaf sash' switches the developer's weapon sash overlay on your own screen; 'leaf help' lists the subcommands. None touches the world and anyone may run them.";
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -30,6 +31,7 @@ public static class LeafConsole
             return sub switch
             {
                 "status" => Status(),
+                "sash" => Sash(),
                 "help" or "?" or "" => HelpText(),
                 "on" or "off" or "reset" or "reload" => $"leaf {sub}: LEAF is display-only (cloth, hair, beads and ropes on each player's own screen); it has no world state to switch or clear. Each player switches it on Meitou's Settings > Mods > LEAF.",
                 _ => $"leaf: unknown subcommand '{sub}'. " + HelpText(),
@@ -38,10 +40,18 @@ public static class LeafConsole
         catch (Exception e) { Leaf.Exception("leaf console", e); return "leaf: " + e.GetType().Name + ": " + e.Message; }
     }
 
+    static string Sash()
+    {
+        if (!SashDebugOverlay.Available) return "leaf sash: the overlay is not available here (see the log's 'sash debug overlay' line)";
+        Ui.LeafHotkey.AskSashDebug();
+        return "leaf sash: switching the weapon sash debug overlay " + (SashDebugOverlay.Enabled ? "off" : "on");
+    }
+
     public static string HelpText() =>
         "LEAF for Meitou console commands (display-only mod: read-only, anyone may run them, nothing is sent to a server)\n" +
         "  leaf help     this list\n" +
         "  leaf status   version, on / off, session (single player or joined game), clock, rigs, drivers, steps and faults\n" +
+        "  leaf sash     weapon sash debug overlay on / off, on your own screen (developer tool)\n" +
         "  leaf-dump     write the cloth bones to a file (developer tool; 'help leaf-dump')\n" +
         "No admin subcommands: LEAF keeps no world state. More: the README's Admin commands section, and the ? page of the LEAF window.";
 

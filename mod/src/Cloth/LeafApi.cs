@@ -15,8 +15,83 @@ namespace PZA.LEAF.Meitou.Cloth;
 
 public static unsafe class LeafApi
 {
-    /// <summary>The contract version (1: SailSway; 2: CapeSolver A/B toggle; 3: ropes and chains, RopeTie / RopeToPoint / RopeCut / RopeAuto; every rope call is thread-safe, any thread).</summary>
-    public const int Version = 3;
+    /// <summary>The contract version (1: SailSway; 2: CapeSolver A/B toggle; 3: ropes and chains, RopeTie / RopeToPoint / RopeCut / RopeAuto; every rope call is thread-safe, any thread;
+    /// 4: a hung cloth on something that moves, TarpMeshes / TarpStep / TarpPush).</summary>
+    public const int Version = 4;
+
+    // ---------------------------------------------------------------- 4: a hung cloth on something that moves (2026-12-24; docs/tarp.md)
+    sealed class Tarp { public required Flags.TarpCloth Cloth; public double Last = double.NaN; public long Seen; }
+    static readonly Dictionary<(string Owner, string Key), Tarp> s_tarps = [];
+    public static long TarpCalls, TarpRefused;
+    const int MaxTarps = 32;
+
+    /// <summary>
+    /// The small meshes a hung cloth of <paramref name="cols"/> x <paramref name="rows"/> cells is drawn with (two a cell, full paths, in the order of
+    /// <see cref="TarpStep"/>'s matrices), each with its piece of <paramref name="material"/>'s picture: its top edge is the pinned one. The material
+    /// comes from the caller's own .material file; leave its culling on (each piece has a face on either side). Written once. Null when LEAF is off
+    /// or the files cannot be written.
+    /// </summary>
+    public static string[]? TarpMeshes(string owner, string material, int cols, int rows)
+    {
+        if (!Leaf.On || string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(material) || cols is < 1 or > Flags.TarpCloth.MaxCols || rows is < 1 or > Flags.TarpCloth.MaxRows) return null;
+        try
+        {
+            var shape = new Flags.FlagShape(cols, rows, cols, rows);
+            return Flags.FlagMesh.Ensure(Path.Combine(Leaf.RigFilesDir, "tarps"), new Flags.FlagDef($"{owner}_{material}_{cols}x{rows}", material, shape, Vector3.Zero, 0f, 0f, 1f, 1f, false), shape);
+        }
+        catch (Exception e) { Interlocked.Increment(ref TarpRefused); Leaf.Exception("LeafApi.TarpMeshes", e); return null; }
+    }
+
+    /// <summary>
+    /// Moves the cloth kept under <paramref name="owner"/> + <paramref name="key"/> to the time the frame shows and writes where each of its pieces goes
+    /// (world; 2 x cols x rows matrices). Call it once a drawn frame from the frame callback and draw the pieces yourself: then the cloth and what it
+    /// hangs on are of the same moment. <paramref name="pins"/>: cols + 1 world places of the pinned edge. <paramref name="capA"/>, <paramref name="capB"/>,
+    /// <paramref name="capR"/>: round bars it cannot enter (at most 12). <paramref name="width"/> and <paramref name="length"/> in world units (10 a metre);
+    /// <paramref name="weight"/> 1 = a flag's cotton. <paramref name="fall"/>: the way it is laid out when hung afresh. The world's wind is added here.
+    /// False: draw nothing (LEAF off, or a junk call). Unused for 10 s it is forgotten. Display only. Never throws.
+    /// </summary>
+    public static bool TarpStep(string owner, string key, int cols, int rows, float width, float length, float weight, Vector3[] pins,
+        Vector3[] capA, Vector3[] capB, float[] capR, Vector3 fall, Matrix4x4[] into)
+    {
+        if (!Leaf.On || owner is null || key is null || pins is null || pins.Length == 0 || capA is null || capB is null || capR is null || into is null
+            || capA.Length != capB.Length || capA.Length != capR.Length || capA.Length > Flags.TarpCloth.MaxCaps || cols is < 1 or > Flags.TarpCloth.MaxCols
+            || rows is < 1 or > Flags.TarpCloth.MaxRows || into.Length < 2 * cols * rows) { Interlocked.Increment(ref TarpRefused); return false; }
+        try
+        {
+            lock (s_tarps)
+            {
+                TarpCalls++;
+                long ms = Environment.TickCount64;
+                if (!s_tarps.TryGetValue((owner, key), out var t) || t.Cloth.Cols != cols || t.Cloth.Rows != rows || t.Cloth.Width != width || t.Cloth.Length != length || t.Cloth.Weight != weight)
+                {
+                    foreach (var old in s_tarps.Where(kv => ms - kv.Value.Seen > 10_000).Select(kv => kv.Key).ToList()) s_tarps.Remove(old);
+                    if (s_tarps.Count >= MaxTarps && !s_tarps.ContainsKey((owner, key))) { TarpRefused++; return false; }
+                    s_tarps[(owner, key)] = t = new() { Cloth = new(cols, rows, width, length, weight, Flags.FlagRules.Phase(owner + key)) };
+                }
+                double now = ClothClock.GameSeconds;
+                float dt = double.IsNaN(t.Last) ? 0f : (float)Math.Clamp(now - t.Last, 0.0, 0.25);
+                if (now < t.Last - 1.0) t.Last = now;   // a load
+                t.Last = now; t.Seen = ms;
+                if (SpeedCut.Off) dt = 0f;
+                var air = Wind.Current;
+                float mps = float.IsFinite(pins[0].X + pins[0].Z) ? MathF.Max(Wind.SpeedAt(air, pins[0].X, pins[0].Z), Flags.FlagGame.Breeze) : 0f;
+                Span<Flags.TarpCap> caps = stackalloc Flags.TarpCap[capA.Length];
+                for (int i = 0; i < caps.Length; i++) caps[i] = new(capA[i], capB[i], capR[i]);
+                if (!t.Cloth.Step(pins, caps, fall, new Vector3(air.DirX, 0, air.DirZ) * (mps * 10f), dt)) { TarpRefused++; return false; }
+                Flags.FlagMesh.Matrices(t.Cloth.Points, new Flags.FlagShape(width, length, cols, rows), t.Cloth.Origin, into);
+                return true;
+            }
+        }
+        catch (Exception e) { Interlocked.Increment(ref TarpRefused); Leaf.Exception("LeafApi.TarpStep", e); return false; }
+    }
+
+    /// <summary>A shock wave at <paramref name="at"/> (world): every cloth of <paramref name="owner"/> within <paramref name="reach"/> units is thrown away
+    /// from it, at up to <paramref name="speed"/> units a second beside it. Any thread. Never throws.</summary>
+    public static void TarpPush(string owner, Vector3 at, float reach, float speed)
+    {
+        if (!Leaf.On || owner is null) return;
+        lock (s_tarps) foreach (var (k, t) in s_tarps) if (k.Owner == owner) t.Cloth.Push(at, reach, speed);
+    }
 
     // ---------------------------------------------------------------- 3: ropes (2026-12-04; docs/ropes.md section 6)
     /// <summary>Ropes are drawn here (Meitou 0.25.0+ with its moving meshes, and LEAF on).</summary>

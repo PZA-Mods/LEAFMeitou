@@ -42,6 +42,10 @@ public static partial class Strings
         public const string RopesHint = "Shackled wrists, chain gangs, a slaver's lead, a carried captive's tied hands and prisoners tied to a pole, as physics chains and ropes. Needs Meitou 0.25 or newer.";
         public const string MaxRopesLabel = "Most ropes drawn";
         public const string MaxRopesHint = "How many ropes and chains are drawn at once, the nearest to the camera first (4 to 48).";
+        public const string FlagsLabel = "Flags on buildings";
+        public const string FlagsHint = "Flags you build on walls, roofs and towers move in the wind. Needs a mod with LEAF flags, such as PZA's Flags.";
+        public const string MaxFlagsLabel = "Most flags flying";
+        public const string MaxFlagsHint = "How many flags are drawn at once, the nearest to the camera first (1 to 48). The others show a bare pole.";
         public const string ClothOverPacksLabel = "Cloth over packs";
         public const string ClothOverPacksHint = "Coats, capes and cloaks ride over a worn backpack instead of sinking into it. On by default.";
         public const string ClothOverWeaponsLabel = "Cloth over weapons";
@@ -54,6 +58,8 @@ public static partial class Strings
         public const string StormHint = "Extra wind in sand and dust storms, where the game's own wind is only a breeze.";
         public const string AutoClothLabel = "Auto-cloth";
         public const string AutoClothHint = "Loose coats, capes and cloaks move as cloth, on anyone. Off: they stay still. Applies to garments put on after the change.";
+        public const string NewCapesLabel = "New cape rigs (test)";
+        public const string NewCapesHint = "Test, off by default. A new way of rigging four garments: Straw Cape Mino, Nomad Cape, the men's Armoured / Reinforced Poncho (Cartels In Shun) and the Sand Skirt (Sand Armor Set). They hang and move more like cloth. Everything else stays as it is. Load your save again after changing it.";
         public const string ClothMotionLabel = "Cloth motion";
         public const string ClothMotionHint = "Smooth: cloth moves every frame. Stop-motion: cloth moves in steps, like a stop-motion film. Stepped with distance: cloth further from the camera moves in coarser steps. The stepped looks suit pixel-art styles.";
         public const string StopMotionFpsLabel = "Stop-motion steps per second";
@@ -69,6 +75,8 @@ public static partial class Strings
         public const string UncapSimulatedLabel = "Uncap simulated cloth";
         public const string UncapSimulatedHint = "Remove the limit on how many characters are simulated at once (off by default). Can be heavy in large towns or battles.";
         public const string GluteLabel = "Glute spring";
+        public const string GluteHiversLabel = "Glute spring on Hivers";
+        public const string GluteHiversHint = "Include Hive races (Hive Prince, Worker Drone, Soldier Drone, Queen, Fogmen) when Glute spring is on. Off by default. Applies after re-equipping or loading.";
         public const string HairLabel = "Hair physics";
         public const string HairHint = "Long hair, pony tails and braids swing from the head and rest against the head, neck and shoulders; short cuts stay as they are. On (Natural) by default. Applies after re-equipping or loading.";
         public const string HairBeardsLabel = "Beards sway";
@@ -132,6 +140,12 @@ public static partial class Strings
         ["setting.ropes.hint"] = En.RopesHint,
         ["setting.max_ropes.label"] = En.MaxRopesLabel,
         ["setting.max_ropes.hint"] = En.MaxRopesHint,
+        ["setting.flags.label"] = En.FlagsLabel,
+        ["setting.flags.hint"] = En.FlagsHint,
+        ["setting.max_flags.label"] = En.MaxFlagsLabel,
+        ["setting.max_flags.hint"] = En.MaxFlagsHint,
+        ["setting.new_capes.label"] = En.NewCapesLabel,
+        ["setting.new_capes.hint"] = En.NewCapesHint,
         ["setting.max_simulated.label"] = En.MaxSimulatedLabel,
         ["setting.max_simulated.hint"] = En.MaxSimulatedHint,
         ["setting.sped_up.label"] = En.SpedUpLabel,

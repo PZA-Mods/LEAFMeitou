@@ -49,7 +49,7 @@ public static class HostPatches
             TitleWind.Update(TitleCameraForward(__instance));   // the title's 20 mph wind, screen-right (user 2026-11-17)
             TitleWind.Tick();   // the title 5 s line
             Interlocked.Increment(ref TitleFills);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("title fill prefix", e); }
@@ -101,6 +101,8 @@ public static class HostPatches
 
     static void FillPrefix(object __instance)
     {
+        LeafTime.FrameMark();
+        long hostT0 = LeafTime.Start();
         try
         {
             if (GameAccess.HostOf(__instance) is not { } hostObj) return;   // the fill's owner: the host (old layout) or the character feed that holds it
@@ -127,10 +129,11 @@ public static class HostPatches
                 Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
             }
             if (!s_registered && GameAccess.HostDevConsoleHost(__instance) is { } dch && GameAccess.ConsoleHostRegistered(dch)) Register(dch);
-            if (LeafMod.Settings is { } st) { ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("draw-list fill prefix", e); }
+        finally { LeafTime.Add(LeafTime.Part.Host, hostT0); }
     }
 
     static void RegisterPostfix(object __instance)
@@ -155,10 +158,9 @@ public static class HostPatches
     /// <summary>The JSON reply for the agent channel (AgentChannel.ControlData); without a channel the console prints it.</summary>
     public static void Reply(DevConsole con, string json, string summary)
     {
-        object? channel = s_host is null ? null : GameAccess.HostAgentChannel(s_host);
-        if (channel is not null && GameAccess.ChannelControlDir(channel) is not null)
+        if (GameAccess.OpenChannel(s_host) is { } channel && GameAccess.ChannelControlData is { } data)
         {
-            GameAccess.ChannelControlData(channel) = json;
+            data(channel) = json;
             con.Print(summary);
         }
         else con.Print(summary + " " + json);

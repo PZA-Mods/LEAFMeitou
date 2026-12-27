@@ -43,7 +43,7 @@ typedef unsigned int leaf_u32;
 
 enum
 {
-    LEAFCORE_ABI_VERSION = 26,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
+    LEAFCORE_ABI_VERSION = 30,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
                                      leaf_counters' per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*;
                                      5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*,
                                      leaf_necklace_*, leaf_inertia_* (the bead solvers); 8: + leaf_beads_mesh, leaf_free;
@@ -72,9 +72,16 @@ enum
                                      25: leaf_rig_params + pinMode, wrapGrids (auto-rig v2: leaf.json "pin" / "wrap"; 2026-12-01);
                                      26: Meitou-only XPBD cloth solver for hand-rigged capes: LEAF_SOLVER_LEGACY / LEAF_SOLVER_XPBD,
                                      leaf_xpbd_params, leaf_xpbd_params_default, leaf_cape_set_solver, leaf_cape_get_solver (2026-12-01);
+                                     27: leaf_rig_params + regionCount, regions[LEAF_MAX_REGIONS] (leaf.json "regions": explicit pendulums / sheets; 2026-12-19);
+                                     28: leaf_tuning.backstop (the coat's floor, LEAF 2026-12-21);
+                                     29: leaf_rig_params.drape (leaf.json "drape": a drape recipe, AutoRig.h ApplyDrapeRecipe; 0 = none, 2026-12-24);
+                                     30: leaf_tuning.cellCollide, armFat (the "cape" recipe meets the arms, 2026-12-24); leaf_rig_params.drape 4 = skirt;
                                      Every ABI is a superset of the one before: a caller built for ABI k works with any leafcore whose
                                      leaf_abi_version() >= k. */
     LEAF_MAX_BODY_CAPS = 16,      /* = acb::MAX_BODY_CAPS (checked at compile time in leafcore.cpp) */
+    LEAF_MAX_REGIONS = 8,         /* = autorig::MAX_REGIONS */
+    LEAF_REGION_PENDULUM = 1,     /* = autorig::REGION_PENDULUM */
+    LEAF_REGION_SHEET = 2,        /* = autorig::REGION_SHEET */
 
     LEAF_OK = 0,
     LEAF_E_ARG = -1,              /* a NULL / bad size / bad count */
@@ -91,6 +98,12 @@ enum
 
 typedef struct leaf_rig leaf_rig;         /* a rig: validated drive data + the body skeleton's bind pose (immutable after create) */
 typedef struct leaf_driver leaf_driver;   /* one garment copy's cloth state (one per wearer) + its optional recorder */
+
+typedef struct leaf_rig_region
+{
+    leaf_i32 type;                /* LEAF_REGION_PENDULUM (1) or LEAF_REGION_SHEET (2) */
+    float lo[3], hi[3];           /* bind-space AABB */
+} leaf_rig_region;
 
 /* ---- the rig generator's settings (autorig::Params + LooseParams; defaults = autorig's own) */
 typedef struct leaf_rig_params
@@ -114,11 +127,18 @@ typedef struct leaf_rig_params
     /* ---- ABI 25 (size = LEAF_RIG_PARAMS_SIZE_V24: the fields above only; pinMode and wrapGrids are then 0) */
     leaf_i32 pinMode;             /* LooseParams::pinMode: 0 legacy, 1 auto, 2 top, 3 rigid (leaf.json "pin") */
     leaf_i32 wrapGrids;           /* Params::wrapGrids: 1 = seamless 360-deg wrapped grid (leaf.json "wrap": true) */
+    /* ---- ABI 27 (size = LEAF_RIG_PARAMS_SIZE_V26: the fields above only; regionCount is then 0) */
+    leaf_i32 regionCount;         /* 0..LEAF_MAX_REGIONS */
+    leaf_rig_region regions[LEAF_MAX_REGIONS];
+    /* ---- ABI 29 (size = LEAF_RIG_PARAMS_SIZE_V28: the fields above only; drape is then 0) */
+    leaf_i32 drape;               /* autorig::DrapeRecipe: 0 none (the rig and its cache key as before), 1 straw, 2 cape, 3 overlay, 4 skirt (ABI 30) */
 } leaf_rig_params;
 #define LEAF_RIG_PARAMS_SIZE_V8 ((leaf_u32)offsetof(leaf_rig_params, headTails))   /* sizeof(leaf_rig_params) in ABI 1..8 */
 #define LEAF_RIG_PARAMS_SIZE_V15 ((leaf_u32)offsetof(leaf_rig_params, stripsOnly))  /* sizeof(leaf_rig_params) in ABI 9..15 */
 #define LEAF_RIG_PARAMS_SIZE_V17 ((leaf_u32)offsetof(leaf_rig_params, forceSheet))  /* sizeof(leaf_rig_params) in ABI 16..17 */
 #define LEAF_RIG_PARAMS_SIZE_V24 ((leaf_u32)offsetof(leaf_rig_params, pinMode))     /* sizeof(leaf_rig_params) in ABI 18..24 */
+#define LEAF_RIG_PARAMS_SIZE_V26 ((leaf_u32)offsetof(leaf_rig_params, regionCount)) /* sizeof(leaf_rig_params) in ABI 25..26 */
+#define LEAF_RIG_PARAMS_SIZE_V28 ((leaf_u32)offsetof(leaf_rig_params, drape))       /* sizeof(leaf_rig_params) in ABI 27..28 */
 
 /* ---- the driver's feel (acb::Tuning), model units */
 typedef struct leaf_tuning
@@ -135,9 +155,16 @@ typedef struct leaf_tuning
     float chainHold;              /* strips only: pull toward the rest place, per second (0 = off; headwear tails 4) */
     /* ---- ABI 17 (size = LEAF_TUNING_SIZE_V16: the fields above only; chainFlutter is then 0) */
     float chainFlutter;           /* strips only: a gusting push across the apparent wind, x airspeed squared (LEAF.ini StripFlutter; 0 = off) */
+    /* ---- ABI 28 (size = LEAF_TUNING_SIZE_V27: the fields above only; backstop is then off) */
+    float backstop;               /* grids only: a coat stays this far outside its own skinned surface, model units (< 0 = off; garments 0.3) */
+    /* ---- ABI 30 (size = LEAF_TUNING_SIZE_V29: the fields above only; both are then off) */
+    leaf_i32 cellCollide;         /* 1 = the cloth between the bones meets the body capsules too */
+    float armFat;                 /* the arm capsules are at least this thick, model units (0 = the bare arm) */
 } leaf_tuning;
 #define LEAF_TUNING_SIZE_V8 ((leaf_u32)offsetof(leaf_tuning, chainHold))   /* sizeof(leaf_tuning) in ABI 1..8 */
 #define LEAF_TUNING_SIZE_V16 ((leaf_u32)offsetof(leaf_tuning, chainFlutter))   /* sizeof(leaf_tuning) in ABI 9..16 */
+#define LEAF_TUNING_SIZE_V27 ((leaf_u32)offsetof(leaf_tuning, backstop))       /* sizeof(leaf_tuning) in ABI 17..27 */
+#define LEAF_TUNING_SIZE_V29 ((leaf_u32)offsetof(leaf_tuning, cellCollide))    /* sizeof(leaf_tuning) in ABI 28..29 */
 
 /* ---- what a rig job needs: the files as bytes (nothing is read from disk unless cacheDir is set) */
 typedef struct leaf_rig_create_info

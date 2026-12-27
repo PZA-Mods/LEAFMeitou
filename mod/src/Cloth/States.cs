@@ -486,6 +486,10 @@ public static class States
     /// <summary>The character's id number ((slot &lt;&lt; 32) | generation) once a frame prepared its slot; long.MinValue before (2026-11-29, WasdLink).</summary>
     public static long IdNumOf(object charState) => s_slots.TryGetValue(charState, out var s) ? s.IdNum : long.MinValue;
     public static bool WorldWind(object charState) => s_slots.TryGetValue(charState, out var s) && s.EvalOk ? s.EvalOut.WorldWind : true;
+    /// <summary>Whether this character is genuinely ragdolled in the simulation snapshot; falls back to <c>StatePosedRagdoll</c> only when no
+    /// snapshot facts exist (Meitou 0.33+ stores any <c>IPoseModifier.ResolveBonePose</c> output in <c>PosedRagdoll</c>, even on standing characters).</summary>
+    public static bool IsRagdoll(object charState) =>
+        s_slots.TryGetValue(charState, out var s) && s.Facts is { } f ? f.Ragdoll : GameAccess.StatePosedRagdoll(charState) is not null;
 
     /// <summary>Offline check only: an indoors answer in place of the renderer's.</summary>
     public static Func<object, bool>? IndoorsForCheck;
@@ -539,7 +543,9 @@ public static class States
         if (f is not null)
         {
             i.Dead = f.Dead;
-            i.Ragdoll = f.Ragdoll || GameAccess.StatePosedRagdoll(charState) is not null;
+            // Meitou 0.33+ writes any IPoseModifier.ResolveBonePose output into CharState.PosedRagdoll (campfires, dynamic idles, active ragdoll),
+            // so trust the simulation snapshot's f.Ragdoll instead of PosedRagdoll != null.
+            i.Ragdoll = f.Ragdoll;
             i.Carried = f.Carried;
             // carrying someone does not stop anything (2026-12-12, a player: "when you pick people up your backpack straps stop moving"). The
             // original-game plugin never fills this signal (ChainRig.cpp "they stay false"), so i.Carrying stays false here too; the rule

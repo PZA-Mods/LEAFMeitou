@@ -38,6 +38,7 @@ public static class ClothClock
     /// <summary>Offline check only (tools/check): sets the clock without a world session.</summary>
     public static void SetForCheck(double gameSeconds, long tick, bool paused, double speed = 1)
     {
+        RigStore.AsyncDuringPlay = false;
         (s_paused, s_speed, s_tick) = (paused, speed, tick);
         Volatile.Write(ref s_gameSeconds, gameSeconds);
         s_frames++;

@@ -36,7 +36,7 @@ public static unsafe class LeafLive
 
     static volatile Feel s_feel = new(0, 3, 1f, 1f, 2.5f, 2, true, true, true, true, false);
     static readonly object s_lock = new();
-    static ConcurrentDictionary<(int, int, int, string), LeafTuning> s_cache = new();
+    static ConcurrentDictionary<(int, int, int, string, int), LeafTuning> s_cache = new();
     static int s_cacheMisses, s_cacheFails;
 
     /// <summary>The state in force now (any thread). WP-B (Enabled, AutoCloth), WP-C (WindPreset, Storm), WP-E (PackSway) and W4's colliders
@@ -55,12 +55,12 @@ public static unsafe class LeafLive
     /// <summary>Everything the window and the page set, exactly as a rig made now would get it. Any thread; once per driver step. The ini is
     /// read once per garment kind after each change (leaf_settings_from_ini is serialised inside leafcore). <paramref name="kind"/> is the rig's
     /// kind, passed straight to leafcore (LeafCore.KindGarment / KindPack / KindHead: since ABI 9 a head rig has its own tuning).</summary>
-    public static LeafTuning Tuning(LeafTuning rigNormal, int kind, int armourClass, int armourMaterial, string wornName)
+    public static LeafTuning Tuning(LeafTuning rigNormal, int kind, int armourClass, int armourMaterial, string wornName, int drape = 0)
     {
         var f = s_feel;
         if (!f.Exact) return rigNormal;
         var cache = s_cache;
-        var key = (kind, armourClass, armourMaterial, wornName);
+        var key = (kind, armourClass, armourMaterial, wornName, drape);
         if (cache.TryGetValue(key, out var t)) return t;
         Interlocked.Increment(ref s_cacheMisses);
         var tun = LeafCore.DefaultTuning();
@@ -71,7 +71,7 @@ public static unsafe class LeafLive
             if (Interlocked.Increment(ref s_cacheFails) <= 3) Leaf.Log(Strings.Format("log.feel_fail", wornName, LeafCore.LastError()));
             tun = Tuning(rigNormal);   // the Liveliness factors still apply
         }
-        else Patches.Garments.TuningOverride(wornName, ref tun);
+        else Patches.Garments.TuningOverride(wornName, ref tun, drape);
         cache[key] = tun;
         return tun;
     }

@@ -22,7 +22,9 @@ public static class Leaf
     /// <summary>The scene frame is re-based (one counted cloth reset) once the wearer is this far from it, to keep float precision.</summary>
     public const float RebaseDistance = 4000f;
     /// <summary>Recorder ring length (frames) and how many wearers record from attach (later ones do not).</summary>
-    public const int RecordFrames = 7200, RecordWearers = 2;
+    public const int RecordFrames = 7200;
+    /// <summary>2, or LEAF_RECORD_WEARERS=1..32 for a headless test (tests/headless/drape_take.py).</summary>
+    public static readonly int RecordWearers = int.TryParse(Environment.GetEnvironmentVariable("LEAF_RECORD_WEARERS"), out int n) && n is > 0 and <= 32 ? n : 2;
     /// <summary>Times a log key prints in full before it is only counted.</summary>
     public const int LogFirst = 6;
 
@@ -30,7 +32,7 @@ public static class Leaf
     public static volatile string OffWhy = "";
     public static Action<string> LogSink = _ => { };
     public static string CoreVersion = "";
-    public static string ModVersion = "0.6.21-bodypart.13";
+    public static string ModVersion = "0.6.24";
 
     public static string Folder = "";        // Kenshi\mods\LEAFMeitou
     public static string KenshiDir = "";

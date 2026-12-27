@@ -93,7 +93,7 @@ public sealed class HairPlan
 
 public static class HairBuild
 {
-    public const int Version = 2;
+    public const int Version = 3;               // 3: ears stay still
     public const float RootBand = 0.30f;        // 3 cm: a point this near the head skin grows from it
     public const float MinStrand = 0.60f;       // 6 cm of free hair makes a strand
     public const float ShortCut = 0.80f;        // under 8 cm free everywhere: a short cut, Kenshi's own mesh
@@ -102,6 +102,8 @@ public static class HairBuild
     public const float RootBlend = 0.45f;
     public const float BeardRootBand = 0.10f, BeardMinStrand = 0.30f;   // a beard lies on the face: only its last bit hangs
     public const float OwnPiece = 1.0f;         // a separate piece this long (pony tail, braid) is a strand of its own       // the weights blend from the original over this much s
+    public const float EarRise = 1.0f;          // ears (Viera, 2026-12-24): a piece that stands this far (10 cm) over the skull and starts within this of its top
+    public const float EarTrim = 0.2f;          // on a hair with ears: rings and fur tufts wholly this far over the skull go with them
     public const int Sectors = 12;
     public const int MaxBonesPerStrand = 8, MaxBones = 56, MaxStrands = 14, MinPiece = 12, MaxOwnPieces = 2;
     public const int MaxPoints = 200_000, MaxTris = 400_000;
@@ -180,7 +182,13 @@ public static class HairBuild
         // 0.6.19 (the user: Apachii SkyHair's braids for a player): a braid built as a stack of separate links was split between strands.
         // Each link was its own piece with its own walk and sector, so one braid hung on 2-4 strands (Hair02PeggyBraids: top links on one,
         // bottom links on another) and came apart when they swung. Small unrooted pieces that touch are bridged into one chain first.
+        // Ears (2026-12-24, a player's Viera race): some races carry their ears in the hair mesh, as pieces of their own standing on the
+        // crown. Their points were taken for long hair (28 cm from the root) and swung with the strands round the head. They keep the
+        // mesh's own weights: still on the head. Found before the links are bridged, so no bridge ties hair to an ear.
+        var still = new bool[np];
+        if (!m.Beard) StandingPieces(pts, adj, body, still, plan);
         if (!m.Beard) BridgeLinks(pts, adj, body, plan);
+        for (int i = 0; i < np; i++) adj[i].RemoveAll(y => still[y] != still[i]);
         // 2a. pieces (union by BFS)
         var piece = new int[np]; Array.Fill(piece, -1);
         var pieceSize = new List<int>();
@@ -203,7 +211,7 @@ public static class HairBuild
         for (int i = 0; i < np; i++)
         {
             skinD[i] = skinGrid.Nearest(pts[i], 4f);
-            if (skinD[i] <= rootBand) { isRoot[i] = true; pieceHasRoot[piece[i]] = true; plan.RootPoints++; }
+            if (!still[i] && skinD[i] <= rootBand) { isRoot[i] = true; pieceHasRoot[piece[i]] = true; plan.RootPoints++; }
         }
         // the main piece: the largest rooted one
         int main = -1;
@@ -219,7 +227,7 @@ public static class HairBuild
         for (int i = 0; i < np; i++)
         {
             int k = piece[i];
-            if (pieceHasRoot[k] || pieceSize[k] < MinPiece) continue;
+            if (still[i] || pieceHasRoot[k] || pieceSize[k] < MinPiece) continue;
             if (seedOf[k] < 0 || skinD[i] < skinD[seedOf[k]]) seedOf[k] = i;
         }
         foreach (int sd in seedOf) if (sd >= 0) { s[sd] = MathF.Min(skinD[sd], 1f); src[sd] = sd; pq.Enqueue(sd, s[sd]); }
@@ -425,6 +433,37 @@ public static class HairBuild
             for (int c = 0; c < body.Colliders.Length; c++) plan.RestClear[b][c] = Signed(bones[b].Bind, body.Colliders[c].A, body.Colliders[c].B, body.Colliders[c].R);
         }
         plan.Why = "";
+    }
+
+    /// <summary>Marks the points of a pair of ears: exactly two pieces rooted in the crown and standing EarRise over it, one on each side,
+    /// about the same size (dreads, spikes and top knots are one piece or many). Their rings and tufts, wholly over the skull, go with them.</summary>
+    static void StandingPieces(List<Vector3> pts, List<int>[] adj, HairBodyIn body, bool[] still, HairPlan plan)
+    {
+        float top = float.NegativeInfinity;
+        foreach (var p in body.Skin) if (Finite(p)) top = MathF.Max(top, p.Y);
+        if (!float.IsFinite(top)) return;
+        var seen = new bool[pts.Count]; var stack = new Stack<int>();
+        var ears = new List<(List<int> Q, float X, float Hi)>(); var trim = new List<List<int>>();
+        float mid = body.Skin.Where(Finite).Average(p => p.X);
+        for (int i = 0; i < pts.Count; i++)
+        {
+            if (seen[i]) continue;
+            var q = new List<int>(); float lo = float.PositiveInfinity, hi = float.NegativeInfinity;
+            seen[i] = true; stack.Push(i);
+            while (stack.Count > 0)
+            {
+                int x = stack.Pop(); q.Add(x); lo = MathF.Min(lo, pts[x].Y); hi = MathF.Max(hi, pts[x].Y);
+                foreach (int y in adj[x]) if (!seen[y]) { seen[y] = true; stack.Push(y); }
+            }
+            if (hi > top + EarRise && lo > top - EarRise && lo <= top + EarTrim) ears.Add((q, q.Average(x => pts[x].X) - mid, hi));
+            else if (lo > top + EarTrim) trim.Add(q);
+        }
+        if (ears.Count != 2) return;
+        var (a, b) = (ears[0], ears[1]);
+        if (a.X * b.X >= 0 || MathF.Abs(a.X + b.X) > 0.5f * (MathF.Abs(a.X) + MathF.Abs(b.X)) || MathF.Abs(a.Hi - b.Hi) > EarRise ||
+            Math.Min(a.Q.Count, b.Q.Count) < 0.7f * Math.Max(a.Q.Count, b.Q.Count)) return;
+        foreach (int x in a.Q.Concat(b.Q).Concat(trim.SelectMany(q => q))) still[x] = true;
+        plan.Notes.Add($"a pair of ears stays still, with {trim.Count} piece(s) on them");
     }
 
     static float StrandS0(HairStrand st, List<HairBone> bones, float[] s, List<int> pts)

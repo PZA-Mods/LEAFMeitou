@@ -227,7 +227,8 @@ public static class HairRig
                 table[seg] = hc = HairChar.Live < HairChar.Max ? new HairChar(asset, seg, data) : null;
                 if (wasNull && hc is null) return;   // still refused: tried again next frame, logged once
                 var at = world.Translation;
-                Leaf.Log(string.Format(CultureInfo.InvariantCulture, "LEAF hair running: '{0}' at world {1:0} {2:0} {3:0} ({4})", seg.Spec.WornName, at.X, at.Y, at.Z,
+                // 2026-12-20: once per style (LogRule), not per wearer: a session logged this line 3,700 times, a third of the whole log
+                Leaf.LogRule((hc is null ? "hair refused " : "hair running ") + seg.Spec.WornName, string.Format(CultureInfo.InvariantCulture, "LEAF hair running: '{0}' at world {1:0} {2:0} {3:0} ({4})", seg.Spec.WornName, at.X, at.Y, at.Z,
                     hc is null ? "REFUSED: " + HairChar.Max + " characters already" : data.Summary));
             }
         }

@@ -56,6 +56,10 @@ public sealed class LeafSettings
     [Setting(Strings.En.GluteLabel, Hint = Strings.En.GluteHint, Options = ["Off", "Firm", "Soft", "Loose", "Bouncy", "Extra Boing"])]
     public string GluteSpring { get; set; } = "Off";
 
+    /// <summary>Opt-in for Hive races on the glute spring. Off by default (user 2026-12-18: Hiver Princes should not bounce by default).</summary>
+    [Setting(Strings.En.GluteHiversLabel, Hint = Strings.En.GluteHiversHint)]
+    public bool GluteHivers { get; set; } = false;
+
     /// <summary>LEAF Hair (2026-12-04): long hair, pony tails, braids and beards get strand bones of their own and move (HairRig). Default Natural (user 2026-12-05: "make LEAF hair on by default")
     /// until the user has seen it in game. Applies to looks built after the change (re-equip, or load).</summary>
     [Setting(Strings.En.HairLabel, Hint = Strings.En.HairHint, Options = ["Off", "Subtle", "Natural", "Lively"])]
@@ -114,6 +118,14 @@ public sealed class LeafSettings
     [Setting(Strings.En.MaxRopesLabel, Hint = Strings.En.MaxRopesHint, Min = 4, Max = 48, Step = 1)]
     public float MaxRopes { get; set; } = 24f;
 
+    /// <summary>Flags on buildings (2026-12-23, Flags\FlagGame): on by default; off draws the bare poles. Applied at once.</summary>
+    [Setting(Strings.En.FlagsLabel, Hint = Strings.En.FlagsHint)]
+    public bool Flags { get; set; } = true;
+
+    /// <summary>The flag cap (FlagRules.Cap): the nearest to the camera first, 1..48, default 16.</summary>
+    [Setting(Strings.En.MaxFlagsLabel, Hint = Strings.En.MaxFlagsHint, Min = 1, Max = 48, Step = 1)]
+    public float MaxFlags { get; set; } = 16f;
+
     // ---- WP-I (2026-11-16): the LEAF window's simple layer, also on the page. The window's own values (sliders, feels, presets) go to the
     // mod's LEAF.ini, the advanced layer (LeafLive). Read by other packages through LeafLive.Current (never from here on a worker thread).
 
@@ -142,6 +154,12 @@ public sealed class LeafSettings
     /// <summary>Auto-cloth for coats, capes and cloaks (LEAF.ini AutoClothRoute bones / off; the Coats page's On / Off).</summary>
     [Setting(Strings.En.AutoClothLabel, Hint = Strings.En.AutoClothHint)]
     public bool AutoCloth { get; set; } = true;
+
+    /// <summary>New cape rigs (2026-12-24, a test, off by default): the garments LEAF's leaf.json names with "drape" (Straw Cape Mino, Nomad Cape,
+    /// the men's Armoured / Reinforced Poncho) get the drape recipe instead of today's rig. Read when a look is built (Garments.NewCapes); a
+    /// worn look is not rebuilt: Meitou keeps it by appearance, so the player loads a save or puts the garment on again.</summary>
+    [Setting(Strings.En.NewCapesLabel, Hint = Strings.En.NewCapesHint)]
+    public bool NewCapes { get; set; } = false;
 
     /// <summary>Pack sway (LEAF.ini PackSway; the Packs page's On / Off). Applied by the pack package (WP-E).</summary>
     [Setting(Strings.En.PackSwayLabel, Hint = Strings.En.PackSwayHint)]

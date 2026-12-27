@@ -45,6 +45,7 @@ static inline int leafport_snprintf_s(char* buf, size_t size, size_t /*count*/, 
 }
 static inline int leafport_fopen_s(FILE** f, const char* name, const char* mode) { *f = fopen(name, mode); return *f ? 0 : (errno ? errno : 1); }
 static inline int leafport_strcpy_s(char* dst, size_t n, const char* src) { if (!dst || !n) return 1; strncpy(dst, src ? src : "", n - 1); dst[n - 1] = 0; return 0; }
+static inline int leafport_strcat_s(char* dst, size_t n, const char* src) { size_t l = dst && n ? strnlen(dst, n) : n; return !dst || l >= n ? 1 : leafport_strcpy_s(dst + l, n - l, src); }
 static inline int leafport_strncpy_s(char* dst, size_t n, const char* src, size_t /*count*/) { return leafport_strcpy_s(dst, n, src); }
 #ifdef __cplusplus
 template <size_t N> static inline int leafport_strcpy_s(char (&dst)[N], const char* src) { return leafport_strcpy_s(dst, N, src); }   // MSVC's array form (Settings.h, Settings.cpp)
@@ -55,4 +56,5 @@ template <size_t N> static inline int leafport_strcpy_s(char (&dst)[N], const ch
 #define fopen_s leafport_fopen_s
 #define strcpy_s leafport_strcpy_s
 #define strncpy_s leafport_strncpy_s
+#define strcat_s leafport_strcat_s
 #endif

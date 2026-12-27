@@ -287,7 +287,7 @@ public sealed unsafe class ClothChar
         // class, material and worn mesh after a change (the rig's own tuning bit for bit until then). The .lrec header takes the last step's
         // tuning, so replays stay exact.
         var gc = Seg.Cloth;
-        var tuning = LeafLive.Tuning(gc.Tuning, gc.Kind, gc.ArmourClass, gc.ArmourMaterial, gc.WornName);
+        var tuning = LeafLive.Tuning(gc.Tuning, gc.Kind, gc.ArmourClass, gc.ArmourMaterial, gc.WornName, gc.Drape);
         if (_air.Weight > 0f) tuning.MaxLiftDeg = FlightAir.LiftCap(tuning.MaxLiftDeg, _air.Weight);   // flying: the cloth may trail level (2026-11-30)
         int rc;
         try
@@ -476,30 +476,72 @@ public static class ClothTable
     /// <summary>The state's drivers for this asset (made on first need; an entry stays null when capped or refused). Pose workers call it.</summary>
     public static ClothChar?[] For(object state, object asset, ExtRig ext, Func<long> key)
     {
-        if (ByState.TryGetValue(state, out var arr) && arr.Length == ext.Segments.Length && arr.All(c => c is null || ReferenceEquals(c.Asset, asset))
-            && arr.Any(c => c is not null)) return arr;
+        if (ByState.TryGetValue(state, out var arr) && arr.Length == ext.Segments.Length)
+        {
+            int use = Usable(arr, asset);
+            if (use > 0) return arr;
+            if (use == 0 && Waiting(state, asset)) { Interlocked.Increment(ref EmptyWaits); return arr; }   // no driver for this look: asked again in a second
+        }
         lock (s_create)
         {
             if (ByState.TryGetValue(state, out arr))
             {
-                if (arr.Length == ext.Segments.Length && arr.Any(c => c is not null) && arr.All(c => c is null || ReferenceEquals(c.Asset, asset))) return arr;
+                if (arr.Length == ext.Segments.Length && Usable(arr, asset) > 0) return arr;
                 ByState.Remove(state);   // a new look: the old drivers go (reset to bind with the new asset, docs/rig-patch.md 5)
                 foreach (var oc in arr) oc?.Retire();   // 0.6.3: freed now, their counters folded once (never by the finalizer under a reader)
                 var old = arr.FirstOrDefault(c => c is not null);
                 if (old is not null) Leaf.LogRule("new look", Strings.Format("log.new_look", old.Id));
             }
             arr = new ClothChar?[ext.Segments.Length];
+            // a look that got no driver a moment ago (after a reset dropped its empty entry): no new try before its second is over
+            if (Waiting(state, asset)) { Interlocked.Increment(ref EmptyWaits); ByState.AddOrUpdate(state, arr); return arr; }
             long k = key();
-            if (!States.MayBuild(k)) { ByState.AddOrUpdate(state, arr); return arr; }   // WP-B S11: the rebuild guard (arr all null, logged there)
+            if (!States.MayBuild(k)) { ByState.AddOrUpdate(state, arr); Wait(state, asset); return arr; }   // WP-B S11: the rebuild guard (arr all null, logged there)
             if (ClothChar.Live + arr.Length > Leaf.MaxDrivers) FreePlaces(state, arr.Length);
+            bool any = false;
             for (int i = 0; i < arr.Length; i++)
             {
                 if (ClothChar.Live >= Leaf.MaxDrivers) { Leaf.LogRule("driver cap", Strings.Format("log.driver_cap", Leaf.MaxDrivers)); break; }
                 arr[i] = ClothChar.Create(ext, ext.Segments[i], asset, k);
+                any |= arr[i] is not null;
             }
             ByState.AddOrUpdate(state, arr);
+            if (!any) Wait(state, asset);
             return arr;
         }
+    }
+
+    // 2026-12-20 (a player: hitching in the Hub): a look that ended with NO driver (the table full, the rebuild guard, leafcore refusing)
+    // came back to the slow path on EVERY frame, for every such character on screen: the one lock all pose workers share, the renderer's whole
+    // state list walked for the key (a boxed entry each), the whole table listed for a place to free, a native create tried again, and
+    // every try counted against the rebuild guard's 120 builds, which then refused real ones. Now it is asked again once a second.
+    public const long EmptyRetryMs = 1000;
+    /// <summary>Frames a character without a driver waited instead of trying again (the 5 s line).</summary>
+    public static long EmptyWaits;
+    sealed class EmptyMark { public object? Asset; public long Until; }
+    static readonly ConditionalWeakTable<object, EmptyMark> s_empty = new();
+
+    /// <summary>Drivers in the array usable for this asset: more than 0 = use it; 0 = none at all; -1 = another look's (rebuild).</summary>
+    static int Usable(ClothChar?[] arr, object asset)
+    {
+        int n = 0;
+        foreach (var c in arr)
+        {
+            if (c is null) continue;
+            if (!ReferenceEquals(c.Asset, asset)) return -1;
+            n++;
+        }
+        return n;
+    }
+
+    static bool Waiting(object state, object asset) =>
+        s_empty.TryGetValue(state, out var m) && ReferenceEquals(Volatile.Read(ref m.Asset), asset) && GluteChar.Now() < Volatile.Read(ref m.Until);
+
+    static void Wait(object state, object asset)
+    {
+        var m = s_empty.GetValue(state, _ => new EmptyMark());
+        Volatile.Write(ref m.Until, GluteChar.Now() + EmptyRetryMs);
+        Volatile.Write(ref m.Asset, asset);
     }
 
     public static void Drop(object state)

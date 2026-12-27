@@ -111,15 +111,46 @@ public readonly record struct ChainSpring(float Stiffness, float Damping, float 
         if (maxSwingDeg is float m && float.IsFinite(m)) s = s with { MaxAngle = Math.Clamp(m, 1f, 90f) * MathF.PI / 180f };
         return s;
     }
+
+    /// <summary>Weapon sash spring (Batch 1, 2026-12-20): maps stiffness 0..1 to 0.5..4.0 Hz (~0.6 = Cable 2.6 Hz), damping ratio 0.05..2.0
+    /// (default 0.45), and max_swing 1..175 degrees (default 35).</summary>
+    public static ChainSpring ForSash(float? stiffness01, float? damping, float? maxSwingDeg)
+    {
+        float hz = stiffness01 is float st && float.IsFinite(st) ? 0.5f + Math.Clamp(st, 0f, 1f) * 3.5f : 2.6f;
+        float zeta = damping is float z && float.IsFinite(z) ? Math.Clamp(z, 0.05f, 2f) : 0.45f;
+        float deg = maxSwingDeg is float m && float.IsFinite(m) ? Math.Clamp(m, 1f, 175f) : 35f;
+        return Of(hz, zeta, deg);
+    }
 }
+
+/// <summary>Per-link runtime physics config for <see cref="BodyChainDriver"/>.</summary>
+public readonly record struct ChainLinkConfig(
+    ChainSpring Spring,
+    float Hang,
+    bool CapPosed = false,
+    float Radius = 0f,
+    float Wind = 0f,
+    bool HasHinge = false,
+    Vector3 HingeLocal = default,
+    bool TwistToGravity = false,
+    bool HasTwistAxis = false,
+    Vector3 TwistAxisLocal = default,
+    float MaxTwistRad = MathF.PI,
+    float TwistStiffness = 0.5f);
+
+/// <summary>World-space capsule collider (segment A..B with radius) used by <see cref="BodyChainDriver"/> to keep weapon cloths outside the body.</summary>
+public readonly record struct BodyCapsule(Vector3 A, Vector3 B, float Radius);
 
 /// <summary>One character's claimed chains: tips and their speeds in the world, stepped on the cloth clock (every drawn frame).</summary>
 public sealed class BodyChainDriver
 {
-    public const float SubStep = 1f / 120f, MaxDt = 0.1f, JumpLinks = 4f;
-    readonly ChainLink[] _links; readonly int[] _follows; readonly Vector3[] _bind; readonly ChainSpring _spring;
+    public const float SubStep = 1f / 120f, MaxDt = 0.1f, JumpLinks = 4f, MinJumpDistance = 25f;
+    readonly ChainLink[] _links; readonly int[] _follows; readonly Vector3[] _bind;
+    readonly ChainLinkConfig[] _cfg;
     readonly Vector3[] _tip, _vel, _goal;
-    readonly float _hang;
+    readonly float[] _twist, _twistVel;
+    bool _collideLinks, _anyTwist, _softReset;
+    float _settleLeft, _settleDur;
     bool _valid; double _tLast = double.NaN;
     public long Steps, Resets, Capped;
 
@@ -127,100 +158,418 @@ public sealed class BodyChainDriver
     /// down (<see cref="Hang"/>), so a sash on a raised weapon hangs instead of pointing along the shaft; 0 (body chains, tails) = unchanged.</param>
     public BodyChainDriver(ChainLink[] links, int[] follows, Vector3[] bind, ChainSpring spring, float hang = 0f)
     {
-        (_links, _follows, _bind, _spring) = (links, follows, bind, spring);
-        _hang = float.IsFinite(hang) ? Math.Clamp(hang, 0f, 1f) : 0f;
+        (_links, _follows, _bind) = (links, follows, bind);
+        float h = float.IsFinite(hang) ? Math.Clamp(hang, 0f, 1f) : 0f;
+        _cfg = new ChainLinkConfig[links.Length];
+        var uniform = new ChainLinkConfig(spring, h);
+        Array.Fill(_cfg, uniform);
         _tip = new Vector3[links.Length]; _vel = new Vector3[links.Length]; _goal = new Vector3[links.Length];
+        _twist = new float[links.Length]; _twistVel = new float[links.Length];
+    }
+
+    /// <summary>Updates per-link physics settings in place (e.g. back vs drawn state) without resetting the chain's swing.</summary>
+    public void SetConfig(ReadOnlySpan<ChainLinkConfig> cfg, bool collideLinks)
+    {
+        int n = Math.Min(_cfg.Length, cfg.Length);
+        bool anyTwist = false;
+        for (int i = 0; i < n; i++) { _cfg[i] = cfg[i]; anyTwist |= cfg[i].TwistToGravity; }
+        _anyTwist = anyTwist;
+        _collideLinks = collideLinks;
     }
 
     public int Links => _links.Length;
 
     /// <summary>Forget the swing: the next Step starts the links at rest on their posed line (a sash moved between back and hands, or shown
     /// again: no whip from the old place).</summary>
-    public void Restart() { _valid = false; _tLast = double.NaN; }
+    public void Restart() { _valid = false; _softReset = false; _settleLeft = 0f; _settleDur = 0f; _tLast = double.NaN; }
+
+    /// <summary>Soft transition between back and drawn: starts on the posed line with zero velocity and eases into hang over <paramref name="settleSeconds"/>.</summary>
+    public void SoftRestart(float settleSeconds)
+    {
+        if (!(settleSeconds > 1e-3f) || !float.IsFinite(settleSeconds)) { Restart(); return; }
+        _valid = false; _softReset = true; _settleLeft = settleSeconds; _settleDur = settleSeconds; _tLast = double.NaN;
+    }
+
+    /// <summary>Copies the current world-space link segments, cone axes, and cone half-angles for debug visualization (zero allocation).
+    /// Pass the un-swung weapon attach matrix <paramref name="attach"/> so posed/capAxis reflect the weapon frame, not the swung skin.</summary>
+    public int CopyDebugLinks(in Matrix4x4 attach, in Matrix4x4 world, Span<(Vector3 From, Vector3 Tip, Vector3 CapAxis, float MaxAngle)> dst)
+    {
+        if (!_valid) return 0;
+        int nl = Math.Min(_links.Length, dst.Length);
+        var m = attach * world;
+        for (int i = 0; i < nl; i++)
+        {
+            if (_links[i].Bone >= _bind.Length || _links[i].Child >= _bind.Length) return i;
+            var head = Vector3.Transform(_bind[_links[i].Bone], m);
+            var d = Vector3.Transform(_bind[_links[i].Child], m) - head;
+            var posed = d.LengthSquared() > 1e-12f && float.IsFinite(d.X + d.Y + d.Z) ? Vector3.Normalize(d) : -Vector3.UnitY;
+            var way = _cfg[i].Hang > 0f ? Hang(posed, _cfg[i].Hang) : posed;
+            var capAxis = _cfg[i].CapPosed ? posed : way;
+            var from = _links[i].Up < 0 ? head : _tip[_links[i].Up];
+            dst[i] = (from, _tip[i], capAxis, _cfg[i].Spring.MaxAngle);
+        }
+        return nl;
+    }
 
     /// <summary>Swings the claimed bones in <paramref name="skin"/> (the palette: mesh to model space) for the character at
     /// <paramref name="world"/>; game time <paramref name="t"/> in seconds (a step back or a paused frame is a dt of 0).</summary>
-    public void Step(Matrix4x4[] skin, in Matrix4x4 world, double t)
+    public void Step(Matrix4x4[] skin, in Matrix4x4 world, double t) => Step(skin, world, t, default, default);
+
+    /// <summary>Swings the claimed bones with optional world-space body/weapon capsules and world-space wind acceleration.</summary>
+    public void Step(Matrix4x4[] skin, in Matrix4x4 world, double t, ReadOnlySpan<BodyCapsule> capsules, Vector3 windAccel = default)
     {
         int nl = _links.Length;
         if (nl == 0 || !Matrix4x4.Invert(world, out var toModel)) return;
         foreach (var l in _links) if (l.Bone >= skin.Length || l.Child >= skin.Length || l.Bone >= _bind.Length || l.Child >= _bind.Length) return;
 
-        // way: each link's rest direction (the spring's goal and the cap's axis), bent toward down by the hang; posed: the bone's own line as
-        // the animation drew it (unbent). The turn below rotates the bone from POSED onto its swung line: from the bent way instead, a sash
-        // settled on its hang turned by nothing and stayed along the shaft (0.6.4 sash proof run, 2026-12-04).
-        Span<Vector3> head = stackalloc Vector3[nl], way = stackalloc Vector3[nl], posed = stackalloc Vector3[nl];
+        float wScale = MathF.Sqrt(world.M21 * world.M21 + world.M22 * world.M22 + world.M23 * world.M23);
+        if (!(wScale > 1e-4f) || !float.IsFinite(wScale)) wScale = 1f;
+        if (!float.IsFinite(windAccel.X + windAccel.Y + windAccel.Z)) windAccel = Vector3.Zero;
+
+        float dt = double.IsNaN(_tLast) ? 0f : (float)Math.Max(0, t - _tLast);
+        if (double.IsNaN(_tLast) || t > _tLast) _tLast = t;
+
+        float settleBlend = 1f;
+        if (_settleLeft > 0f && _settleDur > 0f)
+        {
+            if (_valid && dt > 0f) _settleLeft = MathF.Max(0f, _settleLeft - MathF.Min(dt, MaxDt));
+            float u = 1f - _settleLeft / _settleDur;
+            settleBlend = u * u * (3f - 2f * u);
+        }
+
+        // way: each link's rest direction (the spring's goal), bent toward down by hang; capAxis: the swing cone's axis (either way or posed);
+        // posed: the bone's own line as the animation drew it (unbent); hinge: optional world-space hinge axis perpendicular to swing plane.
+        Span<Vector3> head = stackalloc Vector3[nl], way = stackalloc Vector3[nl], posed = stackalloc Vector3[nl], capAxis = stackalloc Vector3[nl];
+        Span<Vector3> hinge = stackalloc Vector3[nl];
+        Span<bool> hasHinge = stackalloc bool[nl], wayInPlane = stackalloc bool[nl];
         for (int i = 0; i < nl; i++)
         {
             var m = skin[_links[i].Bone] * world;
             head[i] = Vector3.Transform(_bind[_links[i].Bone], m);
             var d = Vector3.Transform(_bind[_links[i].Child], m) - head[i];
             posed[i] = d.LengthSquared() > 1e-12f && float.IsFinite(d.X + d.Y + d.Z) ? Vector3.Normalize(d) : -Vector3.UnitY;
-            way[i] = _hang > 0f ? Hang(posed[i], _hang) : posed[i];
+            float effHang = _cfg[i].Hang * settleBlend;
+            way[i] = effHang > 0f ? Hang(posed[i], effHang) : posed[i];
+            capAxis[i] = _cfg[i].CapPosed ? posed[i] : way[i];
+
+            if (_cfg[i].HasHinge)
+            {
+                var ha = Vector3.TransformNormal(_cfg[i].HingeLocal, m);
+                if (ha.LengthSquared() > 1e-10f && float.IsFinite(ha.X + ha.Y + ha.Z))
+                {
+                    ha = Vector3.Normalize(ha);
+                    var posedP = posed[i] - ha * Vector3.Dot(posed[i], ha);
+                    if (posedP.LengthSquared() > 1e-4f)
+                    {
+                        hasHinge[i] = true;
+                        hinge[i] = ha;
+                        posedP = Vector3.Normalize(posedP);
+                        var wayP = way[i] - ha * Vector3.Dot(way[i], ha);
+                        if (wayP.LengthSquared() > 1e-4f) { way[i] = Vector3.Normalize(wayP); wayInPlane[i] = true; }
+                        else { way[i] = posedP; wayInPlane[i] = false; }
+                        var capP = capAxis[i] - ha * Vector3.Dot(capAxis[i], ha);
+                        capAxis[i] = capP.LengthSquared() > 1e-4f ? Vector3.Normalize(capP) : posedP;
+                    }
+                }
+            }
         }
 
-        float dt = double.IsNaN(_tLast) ? 0f : (float)Math.Max(0, t - _tLast);
-        if (double.IsNaN(_tLast) || t > _tLast) _tLast = t;
         bool reset = !_valid || dt > 0.5f;
         for (int i = 0; i < nl && !reset; i++)
-            if (_links[i].Up < 0 && Vector3.Distance(head[i], _goal[i] - way[i] * _links[i].Length) > JumpLinks * _links[i].Length) reset = true;
+            if (_links[i].Up < 0 && Vector3.Distance(head[i], _goal[i] - way[i] * _links[i].Length) > MathF.Max(MinJumpDistance, JumpLinks * _links[i].Length)) reset = true;
         if (reset)
         {
-            for (int i = 0; i < nl; i++) { _goal[i] = head[i] + way[i] * _links[i].Length; _tip[i] = _goal[i]; _vel[i] = Vector3.Zero; }
+            bool soft = _softReset; _softReset = false;
+            for (int i = 0; i < nl; i++)
+            {
+                var from = _links[i].Up < 0 ? head[i] : _tip[_links[i].Up];
+                ref readonly var cfg = ref _cfg[i];
+                var initDir = soft ? posed[i] : way[i];
+                if (hasHinge[i]) initDir = ProjectOnPlane(initDir, hinge[i], capAxis[i]);
+                var dir = ClampToCone(initDir, capAxis[i], MathF.Cos(cfg.Spring.MaxAngle), MathF.Sin(cfg.Spring.MaxAngle), out _, hasHinge[i] ? hinge[i] : Vector3.Zero);
+                _goal[i] = head[i] + way[i] * _links[i].Length;
+                _tip[i] = from + dir * _links[i].Length;
+                _vel[i] = Vector3.Zero;
+                _twist[i] = 0f; _twistVel[i] = 0f;
+                if (!capsules.IsEmpty)
+                {
+                    float extraR = cfg.Radius * wScale;
+                    bool hit = _collideLinks
+                        ? PushLinkOutOfCapsules(from, ref _tip[i], ref _vel[i], Vector3.Zero, capsules, extraR, _links[i].Up < 0 ? 0.25f : 0.05f)
+                        : PushOutOfCapsules(ref _tip[i], ref _vel[i], Vector3.Zero, capsules, extraR);
+                    if (hit)
+                    {
+                        var d = _tip[i] - from;
+                        var nd = d.LengthSquared() > 1e-10f ? Vector3.Normalize(d) : dir;
+                        if (hasHinge[i]) nd = ProjectOnPlane(nd, hinge[i], dir);
+                        _tip[i] = from + nd * _links[i].Length;
+                    }
+                }
+            }
             _valid = true; Resets++;
         }
         else if (dt > 0)
         {
             dt = Math.Min(dt, MaxDt);
             int steps = Math.Max(1, (int)MathF.Ceiling(dt / SubStep));
-            float h = dt / steps, cap = MathF.Cos(_spring.MaxAngle), sin = MathF.Sin(_spring.MaxAngle);
+            float h = dt / steps;
+            float dampBoost = 1f + (1f - settleBlend);
             Span<Vector3> goalVel = stackalloc Vector3[nl];
+            Span<float> cosCap = stackalloc float[nl], sinCap = stackalloc float[nl];
             for (int i = 0; i < nl; i++)
             {
                 var g = head[i] + way[i] * _links[i].Length;
                 goalVel[i] = (g - _goal[i]) / dt;
                 _goal[i] = g;
+                cosCap[i] = MathF.Cos(_cfg[i].Spring.MaxAngle);
+                sinCap[i] = MathF.Sin(_cfg[i].Spring.MaxAngle);
             }
             for (int k = 0; k < steps; k++)
                 for (int i = 0; i < nl; i++)
                 {
                     var from = _links[i].Up < 0 ? head[i] : _tip[_links[i].Up];
                     float len = _links[i].Length;
-                    var goal = from + way[i] * len;
-                    _vel[i] += (_spring.Stiffness * (goal - _tip[i]) + _spring.Damping * (goalVel[i] - _vel[i])) * h;
+                    ref readonly var cfg = ref _cfg[i];
+                    var prevDir = _tip[i] - from;
+                    prevDir = prevDir.LengthSquared() > 1e-10f && float.IsFinite(prevDir.X + prevDir.Y + prevDir.Z) ? Vector3.Normalize(prevDir) : way[i];
+                    // When gravity is nearly parallel to a hinge axis, hold current in-plane direction instead of snapping
+                    var targetDir = hasHinge[i] && !wayInPlane[i] ? ProjectOnPlane(prevDir, hinge[i], way[i]) : way[i];
+                    var goal = from + targetDir * len;
+                    var acc = cfg.Spring.Stiffness * (goal - _tip[i]) + (cfg.Spring.Damping * dampBoost) * (goalVel[i] - _vel[i]);
+                    if (cfg.Wind > 0f && windAccel != Vector3.Zero) acc += windAccel * cfg.Wind;
+                    _vel[i] += acc * h;
                     _tip[i] += _vel[i] * h;
                     var dir = _tip[i] - from;
-                    dir = dir.LengthSquared() > 1e-10f && float.IsFinite(dir.X + dir.Y + dir.Z) ? Vector3.Normalize(dir) : way[i];
-                    float c = Vector3.Dot(dir, way[i]);
-                    if (c < cap)
+                    dir = dir.LengthSquared() > 1e-10f && float.IsFinite(dir.X + dir.Y + dir.Z) ? Vector3.Normalize(dir) : targetDir;
+                    if (hasHinge[i])
                     {
-                        var side = dir - way[i] * c;
-                        side = side.LengthSquared() > 1e-10f ? Vector3.Normalize(side) : Vector3.Zero;
-                        dir = way[i] * cap + side * sin;
+                        dir = ProjectOnPlane(dir, hinge[i], prevDir);
+                        _vel[i] -= hinge[i] * Vector3.Dot(_vel[i] - goalVel[i], hinge[i]);
+                    }
+                    dir = ClampToCone(dir, capAxis[i], cosCap[i], sinCap[i], out bool clamped, hasHinge[i] ? hinge[i] : Vector3.Zero);
+                    if (clamped)
+                    {
                         _vel[i] = goalVel[i] + (_vel[i] - goalVel[i]) * 0.5f;
                         Capped++;
                     }
                     _tip[i] = from + dir * len;
+                    if (!capsules.IsEmpty)
+                    {
+                        float extraR = cfg.Radius * wScale;
+                        bool hit = _collideLinks
+                            ? PushLinkOutOfCapsules(from, ref _tip[i], ref _vel[i], goalVel[i], capsules, extraR, _links[i].Up < 0 ? 0.25f : 0.05f)
+                            : PushOutOfCapsules(ref _tip[i], ref _vel[i], goalVel[i], capsules, extraR);
+                        if (hit)
+                        {
+                            var pd = _tip[i] - from;
+                            dir = pd.LengthSquared() > 1e-10f && float.IsFinite(pd.X + pd.Y + pd.Z) ? Vector3.Normalize(pd) : dir;
+                            if (hasHinge[i]) dir = ProjectOnPlane(dir, hinge[i], prevDir);
+                            _tip[i] = from + dir * len;
+                        }
+                    }
                     _vel[i] -= dir * Vector3.Dot(_vel[i] - goalVel[i], dir);
                     if (!float.IsFinite(_tip[i].X + _tip[i].Y + _tip[i].Z + _vel[i].X + _vel[i].Y + _vel[i].Z)) { _valid = false; return; }
                 }
             Steps++;
         }
 
-        // the turn into the palette, model space: each link's bone about its posed head onto its swung head and tip; its followers likewise
+        // the turn into the palette, model space: each link's bone about its posed head onto its swung head and tip; its followers likewise.
+        // When any link uses twist_to_gravity, parallel-transport the parent link's total rotation (swing + twist) down the chain so child cloth
+        // links inherit the ring's spin cleanly.
         Span<Matrix4x4> move = stackalloc Matrix4x4[nl];
+        Span<Quaternion> linkRot = stackalloc Quaternion[nl];
+        var downModel = _anyTwist ? Vector3.TransformNormal(-Vector3.UnitY, toModel) : Vector3.Zero;
+        float twistDt = reset ? 0f : Math.Min(dt, MaxDt);
         for (int i = 0; i < nl; i++)
         {
             var posedHead = Vector3.Transform(head[i], toModel);
             var posedWay = Vector3.TransformNormal(posed[i], toModel);
             var swungHead = Vector3.Transform(_links[i].Up < 0 ? head[i] : _tip[_links[i].Up], toModel);
             var swungWay = Vector3.Transform(_tip[i], toModel) - swungHead;
-            if (posedWay.LengthSquared() < 1e-12f || swungWay.LengthSquared() < 1e-12f) { move[i] = Matrix4x4.Identity; continue; }
-            var q = FromTo(Vector3.Normalize(posedWay), Vector3.Normalize(swungWay));
+            if (posedWay.LengthSquared() < 1e-12f || swungWay.LengthSquared() < 1e-12f)
+            { move[i] = Matrix4x4.Identity; linkRot[i] = Quaternion.Identity; continue; }
+            var posedDir = Vector3.Normalize(posedWay);
+            var swungDir = Vector3.Normalize(swungWay);
+
+            Quaternion q;
+            if (_anyTwist && _links[i].Up >= 0)
+            {
+                var parentRot = linkRot[_links[i].Up];
+                var parentDir = Vector3.Normalize(Vector3.Transform(posedDir, parentRot));
+                q = Quaternion.Normalize(FromTo(parentDir, swungDir) * parentRot);
+            }
+            else q = FromTo(posedDir, swungDir);
+
+            if (_cfg[i].TwistToGravity)
+            {
+                ref readonly var cfg = ref _cfg[i];
+                var localFace = cfg.HasTwistAxis ? cfg.TwistAxisLocal : Vector3.UnitZ;
+                var refFace = Vector3.TransformNormal(localFace, skin[_links[i].Bone]);
+                refFace -= posedDir * Vector3.Dot(refFace, posedDir);
+                if (refFace.LengthSquared() < 1e-8f)
+                {
+                    refFace = Vector3.TransformNormal(Vector3.UnitX, skin[_links[i].Bone]);
+                    refFace -= posedDir * Vector3.Dot(refFace, posedDir);
+                }
+                if (refFace.LengthSquared() > 1e-8f && float.IsFinite(refFace.X + refFace.Y + refFace.Z))
+                {
+                    refFace = Vector3.Normalize(refFace);
+                    var curFace = Vector3.Normalize(Vector3.Transform(refFace, q));
+                    var targetFace = downModel - swungDir * Vector3.Dot(downModel, swungDir);
+                    if (targetFace.LengthSquared() > 1e-4f)
+                    {
+                        targetFace = Vector3.Normalize(targetFace);
+                        float sinA = Vector3.Dot(Vector3.Cross(curFace, targetFace), swungDir);
+                        float cosA = Math.Clamp(Vector3.Dot(curFace, targetFace), -1f, 1f);
+                        float target = MathF.Atan2(sinA, cosA);
+                        bool freeSpin = cfg.MaxTwistRad >= MathF.PI - 1e-3f;
+                        if (!freeSpin) target = Math.Clamp(target, -cfg.MaxTwistRad, cfg.MaxTwistRad);
+                        if (reset)
+                        {
+                            _twist[i] = target;
+                            _twistVel[i] = 0f;
+                        }
+                        else if (twistDt > 0f)
+                        {
+                            float hz = 0.8f + Math.Clamp(cfg.TwistStiffness, 0f, 1f) * 3.2f;
+                            float w = 2f * MathF.PI * hz;
+                            float k = w * w, c = 2f * 0.7f * w;
+                            int tSteps = Math.Max(1, (int)MathF.Ceiling(twistDt / SubStep));
+                            float th = twistDt / tSteps;
+                            for (int s = 0; s < tSteps; s++)
+                            {
+                                float err = target - _twist[i];
+                                if (freeSpin)
+                                {
+                                    while (err > MathF.PI) err -= 2f * MathF.PI;
+                                    while (err < -MathF.PI) err += 2f * MathF.PI;
+                                }
+                                _twistVel[i] += (k * err - c * _twistVel[i]) * th;
+                                _twist[i] += _twistVel[i] * th;
+                            }
+                            if (freeSpin)
+                            {
+                                while (_twist[i] > MathF.PI) _twist[i] -= 2f * MathF.PI;
+                                while (_twist[i] < -MathF.PI) _twist[i] += 2f * MathF.PI;
+                            }
+                            else _twist[i] = Math.Clamp(_twist[i], -cfg.MaxTwistRad, cfg.MaxTwistRad);
+                            if (!float.IsFinite(_twist[i] + _twistVel[i])) { _twist[i] = 0f; _twistVel[i] = 0f; }
+                        }
+                    }
+                    if (MathF.Abs(_twist[i]) > 1e-6f)
+                        q = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(swungDir, _twist[i]) * q);
+                }
+            }
+            linkRot[i] = q;
             move[i] = Matrix4x4.CreateTranslation(-posedHead) * Matrix4x4.CreateFromQuaternion(q) * Matrix4x4.CreateTranslation(swungHead);
         }
         for (int b = 0; b < _follows.Length && b < skin.Length; b++)
             if (_follows[b] >= 0 && _follows[b] < nl) skin[b] *= move[_follows[b]];
+    }
+
+    /// <summary>Projects a vector onto the plane perpendicular to unit <paramref name="normal"/>, returning unit length or <paramref name="fallback"/>.</summary>
+    public static Vector3 ProjectOnPlane(Vector3 v, Vector3 normal, Vector3 fallback)
+    {
+        var p = v - normal * Vector3.Dot(v, normal);
+        return p.LengthSquared() > 1e-10f && float.IsFinite(p.X + p.Y + p.Z) ? Vector3.Normalize(p) : fallback;
+    }
+
+    /// <summary>Clamps unit direction <paramref name="dir"/> inside the cone around unit <paramref name="axis"/> with cosine/sine half-angle.
+    /// When <paramref name="planeNormal"/> is non-zero (hinge link), an anti-parallel clamp stays in that hinge plane.</summary>
+    public static Vector3 ClampToCone(Vector3 dir, Vector3 axis, float cosCap, float sinCap, out bool clamped, Vector3 planeNormal = default)
+    {
+        float c = Vector3.Dot(dir, axis);
+        if (c >= cosCap) { clamped = false; return dir; }
+        clamped = true;
+        var side = dir - axis * c;
+        if (side.LengthSquared() > 1e-10f) side = Vector3.Normalize(side);
+        else
+        {   // anti-parallel to cone axis: pick a perpendicular in the hinge plane if hinged, else any unit perpendicular
+            var perp = planeNormal.LengthSquared() > 1e-6f ? Vector3.Cross(planeNormal, axis) : Vector3.Cross(Vector3.UnitX, axis);
+            if (perp.LengthSquared() < 1e-6f) perp = Vector3.Cross(Vector3.UnitY, axis);
+            side = Vector3.Normalize(perp);
+        }
+        return axis * cosCap + side * sinCap;
+    }
+
+    /// <summary>Pushes a world-space point outside every capsule in <paramref name="capsules"/> (inflated by <paramref name="extraRadius"/>)
+    /// and removes inward velocity (pure).</summary>
+    public static bool PushOutOfCapsules(ref Vector3 p, ref Vector3 vel, Vector3 goalVel, ReadOnlySpan<BodyCapsule> capsules, float extraRadius = 0f)
+    {
+        bool hit = false;
+        float add = float.IsFinite(extraRadius) && extraRadius > 0f ? extraRadius : 0f;
+        for (int i = 0; i < capsules.Length; i++)
+        {
+            ref readonly var cap = ref capsules[i];
+            float r = cap.Radius + add;
+            if (!(r > 0f) || !float.IsFinite(r)) continue;
+            var ab = cap.B - cap.A;
+            float ab2 = ab.LengthSquared();
+            float t = ab2 > 1e-8f ? Math.Clamp(Vector3.Dot(p - cap.A, ab) / ab2, 0f, 1f) : 0f;
+            var q = cap.A + ab * t;
+            var d = p - q;
+            float d2 = d.LengthSquared();
+            if (d2 >= r * r) continue;
+            var n = d2 > 1e-10f ? d / MathF.Sqrt(d2) : Vector3.UnitZ;
+            p = q + n * r;
+            float vn = Vector3.Dot(vel - goalVel, n);
+            if (vn < 0f) vel -= n * vn;
+            hit = true;
+        }
+        return hit;
+    }
+
+    /// <summary>Segment-vs-capsule collision for a link <paramref name="from"/>..<paramref name="tip"/> (parameter s in [<paramref name="minS"/>, 1])
+    /// against every capsule inflated by <paramref name="extraRadius"/>. Pushes <paramref name="tip"/> outward so the link clears the capsule and
+    /// removes inward velocity (pure, zero allocations).</summary>
+    public static bool PushLinkOutOfCapsules(Vector3 from, ref Vector3 tip, ref Vector3 vel, Vector3 goalVel,
+                                             ReadOnlySpan<BodyCapsule> capsules, float extraRadius = 0f, float minS = 0.05f)
+    {
+        bool hit = false;
+        float add = float.IsFinite(extraRadius) && extraRadius > 0f ? extraRadius : 0f;
+        float sLo = Math.Clamp(minS, 0f, 1f);
+        for (int i = 0; i < capsules.Length; i++)
+        {
+            ref readonly var cap = ref capsules[i];
+            float r = cap.Radius + add;
+            if (!(r > 0f) || !float.IsFinite(r)) continue;
+            var d1 = tip - from;
+            var d2 = cap.B - cap.A;
+            var rv = from - cap.A;
+            float a = d1.LengthSquared();
+            float e = d2.LengthSquared();
+            float f = Vector3.Dot(d2, rv);
+            float s, t;
+            if (a <= 1e-10f && e <= 1e-10f) { s = 1f; t = 0f; }
+            else if (a <= 1e-10f) { s = 1f; t = Math.Clamp(f / e, 0f, 1f); }
+            else
+            {
+                float c = Vector3.Dot(d1, rv);
+                if (e <= 1e-10f) { t = 0f; s = Math.Clamp(-c / a, sLo, 1f); }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2);
+                    float denom = a * e - b * b;
+                    s = denom > 1e-10f ? Math.Clamp((b * f - c * e) / denom, sLo, 1f) : sLo;
+                    t = (b * s + f) / e;
+                    if (t < 0f) { t = 0f; s = Math.Clamp(-c / a, sLo, 1f); }
+                    else if (t > 1f) { t = 1f; s = Math.Clamp((b - c) / a, sLo, 1f); }
+                }
+            }
+            var p = from + d1 * s;
+            var q = cap.A + d2 * t;
+            var diff = p - q;
+            float dist2 = diff.LengthSquared();
+            if (dist2 >= r * r) continue;
+            float dist = MathF.Sqrt(dist2);
+            var n = dist2 > 1e-10f ? diff / dist : Vector3.UnitZ;
+            float pen = r - dist;
+            tip += n * (pen / MathF.Max(s, 0.25f));
+            float vn = Vector3.Dot(vel - goalVel, n);
+            if (vn < 0f) vel -= n * vn;
+            hit = true;
+        }
+        return hit;
     }
 
     /// <summary>A unit rest direction bent toward the world's down by <paramref name="hang"/> (0 = as posed, 1 = straight down; pure, the fuzz
@@ -240,7 +589,7 @@ public sealed class BodyChainDriver
         return Vector3.Normalize(d);
     }
 
-    static Quaternion FromTo(Vector3 a, Vector3 b)
+    internal static Quaternion FromTo(Vector3 a, Vector3 b)
     {
         float d = Vector3.Dot(a, b);
         if (d > 0.999999f) return Quaternion.Identity;

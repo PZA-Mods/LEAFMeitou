@@ -17,7 +17,7 @@ public static partial class GameAccess
     public const string NsFrame = "Meitou.Game.Rendering.Frame.";
 
     public static Type CharacterRenderer = null!, CharState = null!, CharacterContent = null!, CharacterAsset = null!, GameHost = null!, CharacterDrawList = null!,
-        DevConsoleHost = null!, AgentChannel = null!;
+        DevConsoleHost = null!;
 
     // CharacterRenderer
     public static AccessTools.FieldRef<object, System.Collections.IDictionary> RendererStates = null!;   // Dictionary<long, CharState> _states
@@ -37,13 +37,16 @@ public static partial class GameAccess
     public static PropertyInfo ContentRigs = null!;   // CharacterRigs Rigs { get; }
     public static PropertyInfo ContentMessages = null!;   // List<string> Messages { get; }
     // GameHost
-    public static AccessTools.FieldRef<object, object> HostSession = null!, HostDevConsoleHost = null!, HostAgentChannel = null!;
+    public static AccessTools.FieldRef<object, object> HostSession = null!, HostDevConsoleHost = null!;
+    public static AccessTools.FieldRef<object, object?>? HostAgentChannel;
     // DevConsoleHost
     public static AccessTools.FieldRef<object, object> ConsoleHostConsole = null!;
     public static AccessTools.FieldRef<object, bool> ConsoleHostRegistered = null!;
     // AgentChannel
-    public static AccessTools.FieldRef<object, string?> ChannelControlData = null!;
-    public static AccessTools.FieldRef<object, string?> ChannelControlDir = null!;
+    // The agent test channel is a developer tool: OPTIONAL (2026-12-23). Meitou 0.46.0 replaced its folder (ControlDir) with a TCP socket (Socket),
+    // and that one missing name kept all of LEAF off. Null = no channel here; the console prints the reply instead (HostPatches.Reply).
+    public static AccessTools.FieldRef<object, string?>? ChannelControlData;
+    static AccessTools.FieldRef<object, object?>? s_channelOpen;   // ControlDir up to 0.45, Socket since 0.46: non-null while the channel is on
     // SkeletonRig._linked (no public getter)
     public static FieldInfo? RigLinked;
 
@@ -76,7 +79,6 @@ public static partial class GameAccess
         GameHost = T("Meitou.Game.GameHost");
         CharacterDrawList = T(NsFrame + "CharacterDrawList");
         DevConsoleHost = T("Meitou.Game.DevTools.DevConsoleHost");
-        AgentChannel = T("Meitou.Game.DevTools.Agents.AgentChannel");
         if (missing.Count > 0) return missing;
 
         var statesField = AccessTools.Field(CharacterRenderer, "_states");
@@ -103,15 +105,36 @@ public static partial class GameAccess
 
         HostSession = Fr<object>(GameHost, "Session");
         HostDevConsoleHost = Fr<object>(GameHost, "DevConsoleHost");
-        HostAgentChannel = Fr<object>(GameHost, "AgentChannel");
         ConsoleHostConsole = Fr<object>(DevConsoleHost, "DevConsole");
         ConsoleHostRegistered = Fr<bool>(DevConsoleHost, "ConsoleRegistered");
-        ChannelControlData = Fr<string?>(AgentChannel, "ControlData");
-        ChannelControlDir = Fr<string?>(AgentChannel, "ControlDir");
+        ResolveChannel();
 
         RigLinked = AccessTools.Field(typeof(SkeletonRig), "_linked");   // optional: a rebuilt list is the logged fallback
         return missing;
     }
+
+    /// <summary>The agent test channel's lookups. Never in Resolve's missing list: without them only the machine-readable reply is lost.</summary>
+    static void ResolveChannel()
+    {
+        HostAgentChannel = s_channelOpen = null;
+        ChannelControlData = null;
+        try
+        {
+            if (AccessTools.Field(GameHost, "AgentChannel") is not { } hostField || hostField.FieldType.IsValueType) return;
+            var channel = hostField.FieldType;
+            var open = AccessTools.Field(channel, "Socket") ?? AccessTools.Field(channel, "ControlDir");
+            if (open is null || open.FieldType.IsValueType || AccessTools.Field(channel, "ControlData")?.FieldType != typeof(string)) return;
+            var data = AccessTools.FieldRefAccess<string?>(channel, "ControlData");
+            s_channelOpen = AccessTools.FieldRefAccess<object?>(channel, open.Name);
+            HostAgentChannel = AccessTools.FieldRefAccess<object?>(GameHost, "AgentChannel");
+            ChannelControlData = data;
+        }
+        catch (Exception) { HostAgentChannel = s_channelOpen = null; ChannelControlData = null; }
+    }
+
+    /// <summary>The host's agent channel while it is on (a test run); null in a normal game or when this Meitou has none LEAF knows.</summary>
+    public static object? OpenChannel(object? host) =>
+        host is not null && HostAgentChannel is { } get && s_channelOpen is { } on && get(host) is { } channel && on(channel) is not null ? channel : null;
 
     /// <summary>The draw-list fill named <paramref name="name"/> (FillDrawList, FillWorldDrawList), by shape: on GameHost up to Meitou 0.26.3-nightly.20261205,
     /// on the CharacterFeed in host.Characters since the nightly .2. Null when there is none.</summary>

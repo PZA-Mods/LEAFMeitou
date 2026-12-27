@@ -29,7 +29,7 @@ public static class Report
     public static readonly CounterLedger Chest = new("chest", SpringFields, s_springBounds);
     public static readonly CounterLedger Glute = new("glute", SpringFields, s_springBounds);
 
-    static long s_chestSteps;
+    static long s_chestSteps, s_emptyWaits;
 
     /// <summary>The chest spring's 5 s line (the plugin's "chest spring (5 s)" counters, summed over the characters).</summary>
     static void ChestLine()
@@ -83,6 +83,7 @@ public static class Report
         double now = ClothClock.RealTime.Elapsed.TotalSeconds;
         if (now < s_next) return;
         s_next = now + Seconds;
+        LeafTime.Line();
         ChestLine();
         GluteLine();
         SashLine();
@@ -97,6 +98,12 @@ public static class Report
         double msSum = t[9] / 1000.0, msMax = all.Count > 0 ? all.Max(c => c.MsMaxSeen) : 0;
         long held = 0, refused = 0, dtClamps = 0, nonFiniteOut = 0, off = 0;
         foreach (var c in all) { held += c.Held; refused += c.Refused; dtClamps += c.DtClamps; nonFiniteOut += c.NonFiniteOut; if (c.Off) off++; }
+        long waits = Interlocked.Read(ref ClothTable.EmptyWaits);
+        if (waits != s_emptyWaits)
+        {   // characters drawn without a driver (table full, rebuild guard, leafcore refused): each asks again once a second, not every frame
+            Leaf.Log($"LEAF drivers 5s: frames a wearer without a driver waited {waits} (+{waits - s_emptyWaits}); drivers {ClothChar.Live} of {Leaf.MaxDrivers}, gave place {ClothChar.Evicted}, rebuilds refused {States.BuildsRefused}");
+            s_emptyWaits = waits;
+        }
         long extraDrivers = all.Count(c => c.ExtraCount > 0);
         if (extraDrivers > 0 || LookColliders.Looks > 0)
             Leaf.Log(Strings.Format("log.extra_five", extraDrivers, packPush, weaponPush, extraInside, LookColliders.Looks, LookColliders.Applied, LookColliders.Refused,

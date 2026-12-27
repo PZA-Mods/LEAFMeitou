@@ -11,7 +11,7 @@ namespace PZA.LEAF.Meitou.Ui;
 public static class LeafHotkey
 {
     public const Key Letter = Key.O;
-    static int s_pressed, s_typing, s_logs;
+    static int s_pressed, s_sashDebugAsked, s_typing, s_logs;
 
     public static string Register(ModContext context)
     {
@@ -30,12 +30,19 @@ public static class LeafHotkey
         Interlocked.Increment(ref s_pressed);
     }
 
+    /// <summary>Console 'leaf sash': the developer's sash overlay, switched on the next frame. No hotkey: Shift+L is PZA's SlowMo's.</summary>
+    public static void AskSashDebug() => Interlocked.Increment(ref s_sashDebugAsked);
+
     /// <summary>Host thread, once a frame: acts on the presses since the last frame (an odd count toggles).</summary>
     public static void EachFrame()
     {
         int n = Interlocked.Exchange(ref s_pressed, 0);
-        if (n == 0) return;
-        if (++s_logs <= 20 && n > 1) Leaf.Log("LEAF Shift+O: " + n + " presses in one frame");
-        if (n % 2 == 1) LeafWindow.Hotkey();
+        if (n > 0)
+        {
+            if (++s_logs <= 20 && n > 1) Leaf.Log("LEAF Shift+O: " + n + " presses in one frame");
+            if (n % 2 == 1) LeafWindow.Hotkey();
+        }
+        int d = Interlocked.Exchange(ref s_sashDebugAsked, 0);
+        if (d > 0 && d % 2 == 1) SashDebugOverlay.Toggle();
     }
 }

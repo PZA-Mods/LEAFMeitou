@@ -21,7 +21,8 @@ public sealed class LeafMod : IMod
         Settings = settings;
         var group = context.AddSettings(settings); // saved values are applied before this returns
 
-        Action<string> log = context.Log;
+        // never the game's log directly: a line can wait for the disk (LogQueue)
+        Action<string> log = new LogQueue(context.Log, context.Manifest.Id).Add;
         Leaf.LogSink = log;
         // Meitou keeps only the Settings page's own changes; the window's (Liveliness, switches, its place, the small button) go through
         // PzaSettings.Set and were lost at a restart. Keep (PZA's Meitou UI 0.3.1) puts them back from pza.leaf.settings.json in the mod folder and
@@ -29,7 +30,7 @@ public sealed class LeafMod : IMod
         foreach (var line in PZA.MeitouUi.PzaSettings.Keep(group, context.Folder)) log("LEAF " + line);
         // LEAF Hair is read when a rig is built; a game started straight into a save builds every rig before the first host frame copies the
         // page (HostPatches), so the saved choice goes in here too (the headless --load run found it: hair stayed Off, 2026-12-04).
-        HairConfig.Set(settings.HairPhysics, settings.HairBeards); SpeedCut.Set(settings.PhysicsWhenSpedUp);
+        Garments.NewCapes = settings.NewCapes; HairConfig.Set(settings.HairPhysics, settings.HairBeards); SpeedCut.Set(settings.PhysicsWhenSpedUp);
         // At the end of the standard list: it only reads, so its place changes nothing; the factory runs once per world (new game, load).
         context.AddSystem("poncho-watch", _ => new PonchoWatchSystem(settings, log), SystemAnchor.End);
 
@@ -46,8 +47,15 @@ public sealed class LeafMod : IMod
         Start(context.Folder, context.Harmony, log);
         // ropes and chains between characters (2026-12-04): their own hooks; a missing one turns off only the ropes
         if (Leaf.On)
+        {
             try { foreach (var l in Ropes.RopeGame.Start(context, context.Harmony)) log("LEAF " + l); }
             catch (Exception e) { Ropes.RopeGame.On = false; log("LEAF ropes OFF: " + e.GetType().Name + ": " + e.Message); }
+            // flags on buildings (2026-12-23): their own hooks, off without a mod that brings flags
+            try { foreach (var l in Flags.FlagGame.Start(context, context.Harmony)) log("LEAF " + l); }
+            catch (Exception e) { Flags.FlagGame.On = false; log("LEAF flags OFF: " + e.GetType().Name + ": " + e.Message); }
+            try { log("LEAF " + SashDebugOverlay.Start(context)); }
+            catch (Exception e) { log("LEAF sash debug overlay OFF: " + e.GetType().Name + ": " + e.Message); }
+        }
         // U2: the page's feel reaches the cloth (LeafLive); the page (or the window, through the same group) sets a property on the
         // interface thread and raises Changed.
         LeafLive.Apply(settings, "start");
