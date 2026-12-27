@@ -1,5 +1,7 @@
 # LEAF on Meitou (beta 0.6.21-bodypart.13)
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/V1V52D7I3O)
+
 **LEAF, the Loose Ends Attachment Framework**, makes loose coats, capes, cloaks, ponchos, backpacks and the free-hanging tails of headbands
 move with real physics in Meitou: they swing when you start, stop and turn, lift when you run, and move with the game's wind and sand
 storms. On anyone, with nothing to set up. A port of LEAF for RE_Kenshi; mod makers can make items for it (see below).
