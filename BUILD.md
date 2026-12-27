@@ -9,9 +9,10 @@ folder, with the shared code included. To build exactly what is on the Workshop,
 
 - the .NET SDK 10 or newer. With an SDK older than 11, the script builds against the .NET 11 framework that comes with Meitou
 - an unpacked Meitou release for Windows, 0.33.0 or newer
-- Visual Studio 2022 with the C++ x64 tools, for `leafcore.dll`
+- Visual Studio 2022 Community in its usual folder, with the C++ x64 tools, for `leafcore.dll`
+- Python on your PATH
 - two folders beside this one:
-  - `LEAF`: LEAF's C++ sources, for the physics core. Set `LEAF_DIR` if yours is somewhere else
+  - `LEAF`: LEAF's C++ sources, for the physics core. Set `LEAF_DIR` to its full path if yours is somewhere else
   - `PZAMeitouUi`: the window code, which is compiled in
 
 Both are in the Workshop download's source zip, in the versions that fit. Newer or older ones may not build.

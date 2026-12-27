@@ -31,10 +31,11 @@ If you remove it, every garment is a normal, still garment again. The Honour Gua
 ## The window
 
 - **Main:** Liveliness (Calm to Dramatic), Wind (Off to High), Storm wind.
-- **Coats:** the automatic cloth on or off, and three feels. Heavy and medium armour and metal plate stay still, but their cords, rags and
+- **Coats:** the automatic cloth on or off, and three feels. Off also stops hand-rigged capes and weapon sashes. Heavy and medium armour and metal plate stay still, but their cords, rags and
   straps swing.
 - **Packs:** backpacks swing and bounce as one piece, three feels.
-- **Cape:** feels and tuning for capes made for LEAF.
+- **Cape:** feels and tuning for capes made for LEAF. With the default cape solver (XPBD), only the gravity and wind sliders change such a
+  cape. The feels need **Cape solver** on *Legacy*.
 - **?:** help. The **-** button shrinks the window to a small button.
 
 ## Settings > Mods > LEAF
