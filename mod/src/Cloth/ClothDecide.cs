@@ -232,7 +232,8 @@ public static class ClothDecide
         // finds it), not the record's file. LEAF cannot rig a mesh that is not a file, so the part stays as that mod draws it. Not cached
         // (such names are often new per character and per wound) and logged as one counted rule line, not one line per mesh.
         // The lookup may answer with that mod's own name too (2026-12-21): what counts is whether there is a file.
-        if (RunTimeMesh.OnDisk(wornPath) is null && GeneratedBy(part) is { } own)
+        string? onDisk = RunTimeMesh.OnDisk(wornPath);
+        if (onDisk is null && GeneratedBy(part) is { } own)
         {
             Interlocked.Increment(ref s_generated);
             var g = new ClothChoice(ClothKind.Skip, GeneratedWhy(part.Mesh, own));
@@ -244,15 +245,20 @@ public static class ClothDecide
         var choice = s_choice.GetOrAdd(key, _ =>
         {
             ClothChoice c;
-            try { c = Decide(part, wornPath, body); }
+            try
+            {
+                c = Decide(part, wornPath, onDisk, body, out bool missing);
+                if (missing)
+                {
+                    noFile = true;
+                    return c;
+                }
+            }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {   // 2026-12-21 (a Linux player's log): the game's lookup named a file that is not on disk (another mod's run-time mesh under a
                 // folder that was never made). Like a generated mesh: it stays as that mod draws it; one counted line, not cached.
                 noFile = true;
-                Interlocked.Increment(ref s_generated);
-                var m = new ClothChoice(ClothKind.Skip, "its mesh file is not on disk (another mod's run-time mesh?): LEAF leaves it as it is drawn");
-                Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
-                return m;
+                return MissingFileChoice(part, wornPath);
             }
             catch (Exception e) { c = new ClothChoice(ClothKind.Skip, "decision failed: " + e.GetType().Name + ": " + e.Message); }
             var inv = CultureInfo.InvariantCulture;
@@ -265,8 +271,17 @@ public static class ClothDecide
         return choice;
     }
 
-    static ClothChoice Decide(CharacterPart part, string? wornPath, SkeletonRig body)
+    static ClothChoice MissingFileChoice(CharacterPart part, string? wornPath)
     {
+        Interlocked.Increment(ref s_generated);
+        var m = new ClothChoice(ClothKind.Skip, "its mesh file is not on disk (another mod's run-time mesh?): LEAF leaves it as it is drawn");
+        Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
+        return m;
+    }
+
+    static ClothChoice Decide(CharacterPart part, string? wornPath, string? onDisk, SkeletonRig body, out bool noFile)
+    {
+        noFile = false;
         var k = Ini;
         string bare = Path.GetFileName(part.Mesh);
         // 1. slots / names
@@ -290,7 +305,14 @@ public static class ClothDecide
         // test, the armour class and the 10% looseness gate are about today's rig (the Cartels poncho reads as rigid, the capes as barely loose)
         int drape = Patches.Garments.NewCapes ? LeafJsonRules.DrapeOf(rule) : 0;
         if (drape > 0) return new(ClothKind.Cloth, $"leaf.json \"drape\": \"{rule!.Drape}\": the new cape rig (Settings > Mods, New cape rigs), feel cloth, " + (drape == 4 ? "rides the legs" : "cloak sheet"), 0, 0, RuleFrom: from, ForceSheet: drape != 4, Drape: drape);
-        byte[] meshBytes = File.ReadAllBytes(wornPath);
+        // A synthetic part with no record mesh path (such as a run-time overlay from another mod) misses GeneratedBy above; skip before
+        // reading from disk so it does not throw DirectoryNotFoundException on every rig build.
+        if (onDisk is null)
+        {
+            noFile = true;
+            return MissingFileChoice(part, wornPath);
+        }
+        byte[] meshBytes = File.ReadAllBytes(onDisk);
         var mesh = OgreMeshReader.Read(meshBytes);
         // 3. rigid accessory / pack
         var dom = DominanceOf(meshBytes, mesh);
