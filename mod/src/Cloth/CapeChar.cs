@@ -33,7 +33,8 @@ public sealed unsafe class CapeChar
     readonly Matrix4x4[] _last;
     double _tLast; bool _stepped, _wroteOnce;
     Vector3 _origin; bool _haveOrigin;
-    object? _extraKey; bool _extraSet;
+    ExtraCapsKey _extraKey;
+    bool _extraHasPack;
     object? _state;
     bool _hasFlight;
     float _trail;            // leaf.json "trail" (0 = off): this item's strips trail like a cape (2026-12-23)
@@ -254,7 +255,7 @@ public sealed unsafe class CapeChar
     }
 
     /// <summary>"when_down": "hang": one frame of a wearer whose cloth the state rules put away. False = this item does not hang (or cannot yet).</summary>
-    public bool HangStep(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, int rule, bool simulated, float dtScale, LeafBoneCap[]? extra, object? extraKey)
+    public bool HangStep(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, int rule, bool simulated, float dtScale, LeafBoneCap[]? extra, ExtraCapsKey extraKey)
     {
         if (!_hang || Off || !FreeHang.Covers(rule)) return false;
         _hanging = true;
@@ -293,7 +294,7 @@ public sealed unsafe class CapeChar
 
     /// <summary>One frame. bones / previous: CharState.Bones / Previous (Meitou's skin matrices, model space); world: the character's world.
     /// extra: the look's pack / weapon capsules (model bind, by bone), set again only when extraKey changes.</summary>
-    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, object? extraKey = null)
+    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, ExtraCapsKey extraKey = default)
     {
         if (Off) return;
         lock (Lock)
@@ -318,16 +319,19 @@ public sealed unsafe class CapeChar
             var p = wtrans - _origin;
 
             // the pack / weapon capsules: set again only when the look's set or a switch changed
-            if (!_extraSet || !Equals(_extraKey, extraKey))
+            if (extraKey.IsSet && _extraKey != extraKey)
             {
-                _extraKey = extraKey; _extraSet = true;
+                _extraKey = extraKey;
                 var ex = extra ?? [];
                 int erc;
                 fixed (LeafBoneCap* e = ex) erc = LeafCore.leaf_cape_set_extra_caps(_h, ex.Length == 0 ? null : e, ex.Length);
+                _extraHasPack = false;
+                for (int i = 0; i < ex.Length; i++)
+                    if (ex[i].Kind == LeafCore.BoneCapPack) { _extraHasPack = true; break; }
                 if (erc != LeafCore.Ok) Leaf.LogRule("cape extra refused", Strings.Format("log.extra_refused", Id, Seg.Spec.WornName, ex.Length, LeafCore.LastError()));
                 else Leaf.LogRule("cape extra", Strings.Format("log.extra_set", Id, Seg.Spec.WornName, ex.Count(c => c.Kind == LeafCore.BoneCapPack), ex.Count(c => c.Kind == LeafCore.BoneCapWeapon)));
             }
-            bool pack = extra is not null && extra.Any(c => c.Kind == LeafCore.BoneCapPack);
+            bool pack = _extraHasPack;
 
             // body palette (Numerics, row vectors) -> Ogre rows (12 floats): the transpose, as ClothChar
             fixed (Matrix4x4* src = bones) fixed (float* dst = _body)
@@ -627,8 +631,11 @@ public sealed unsafe class CapeChar
         if (gate.Action == ClothAction.Freeze) { cc.Hold(bones); cc.Carry(bones); return; }
         var lc = LookColliders.Of(asset);
         var feel = LeafLive.Current;
-        var extra = lc?.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons).Concat(lc.Clothes).Take(LeafCore.MaxCapeExtraCaps).ToArray();   // the clothes last (the per-capsule counters)
-        if (put) cc.HangStep(bones, previous, world, gate.Rule, States.Simulated(state), gate.DtScale, extra, (lc, feel.Backpack, feel.Weapons));
-        else cc.Step(bones, previous, world, gate.DtScale, extra, (lc, feel.Backpack, feel.Weapons));
+        var extraKey = new ExtraCapsKey(lc, feel.Backpack, feel.Weapons, true);
+        LeafBoneCap[]? extra = null;
+        if (cc._extraKey != extraKey)
+            extra = lc is null ? [] : lc.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons).Concat(lc.Clothes).Take(LeafCore.MaxCapeExtraCaps).ToArray();   // the clothes last (the per-capsule counters)
+        if (put) cc.HangStep(bones, previous, world, gate.Rule, States.Simulated(state), gate.DtScale, extra, extraKey);
+        else cc.Step(bones, previous, world, gate.DtScale, extra, extraKey);
     }
 }

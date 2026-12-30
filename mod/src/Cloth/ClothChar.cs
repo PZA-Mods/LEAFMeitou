@@ -158,13 +158,13 @@ public sealed unsafe class ClothChar
     static float s_lastWind;
     public static float LastWind => Volatile.Read(ref s_lastWind);
 
-    /// <summary>The look's pack / weapon capsules this driver has (LookColliders.Apply's key; null: none set yet).</summary>
-    public object? ExtraKey;
+    /// <summary>The look's pack / weapon capsules this driver has (LookColliders.Apply's key; default: none set yet).</summary>
+    public ExtraCapsKey ExtraKey;
     public int ExtraCount;
 
     /// <summary>Sets the driver's extra colliders (leafcore ABI 12, all or nothing), under the lock: never during its step. False: refused (logged;
     /// leafcore leaves the set empty), the key is still taken so the same set is not retried every frame.</summary>
-    public unsafe bool SetExtraCaps(LeafBoneCap[] caps, object key)
+    public unsafe bool SetExtraCaps(LeafBoneCap[] caps, ExtraCapsKey key)
     {
         lock (Lock)
         {

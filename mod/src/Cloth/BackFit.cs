@@ -80,6 +80,7 @@ public static class BackFit
 
     static (Vector3, int)[] Points(string path)
     {
+        if (RunTimeMesh.OnDisk(path) is null) return [];
         try
         {
             var to = new List<(Vector3, int)>();
