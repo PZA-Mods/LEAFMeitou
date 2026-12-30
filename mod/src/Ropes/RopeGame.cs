@@ -37,6 +37,7 @@ public static class RopeGame
     static readonly List<string> s_dropKeys = [];
     static object? s_lastSnap;
     static int s_lastMaxRopes;
+    static bool s_lastNoCandidates;   // true only when the last full scan found zero candidates before s_eye / s_noAuto filtering
     static List<RopeSpec> s_plan = s_emptyPlan;
     static volatile HashSet<long> s_wanted = s_emptyWanted;
     static readonly Dictionary<long, RopeFacts> s_facts = new();
@@ -145,6 +146,23 @@ public static class RopeGame
 
     // ================================================================ 1: the plan
     static readonly List<RopeFacts> s_factList = new();
+
+    /// <summary>True when the snapshot has any rope candidate BEFORE s_eye / s_noAuto filtering: an occupied cage, or a non-animal
+    /// shackled or carried character. Index loops over IReadOnlyList (no boxed enumerators, zero allocation).</summary>
+    internal static bool HasAnyCandidate(global::Meitou.Simulation.WorldSnapshot snap)
+    {
+        var cages = snap.Cages;
+        for (int i = 0; i < cages.Count; i++)
+            if (!cages[i].Occupant.IsNone) return true;
+        var chars = snap.Characters;
+        for (int i = 0; i < chars.Count; i++)
+        {
+            var c = chars[i];
+            if (!c.Animal && (c.Shackled || !c.CarriedBy.IsNone)) return true;
+        }
+        return false;
+    }
+
     static void FillPrefix(object __instance)
     {
         if (!On || !Leaf.On) return;
@@ -158,36 +176,34 @@ public static class RopeGame
             if (LeafMod.Settings is { } st)
             {
                 Rules.MaxRopes = SettingsCap(st.MaxRopes);
-                if (!st.Ropes) { s_plan = s_emptyPlan; s_wanted = s_emptyWanted; s_lastSnap = null; return; }
+                if (!st.Ropes) { s_plan = s_emptyPlan; s_wanted = s_emptyWanted; s_lastSnap = null; s_lastNoCandidates = false; return; }
             }
             var snap = session.CurrentSnapshot;
-            // Reuse the empty plan when the snapshot has not changed and no API ropes exist.
-            if (ReferenceEquals(snap, s_lastSnap) && s_plan.Count == 0 && s_api.IsEmpty && s_lastMaxRopes == Rules.MaxRopes)
+            if (GameAccess.HostCamera?.Invoke(__instance) is { } cam && GameAccess.CameraEye is { } eyeOf) s_eye = eyeOf(cam);
+            // Reuse the world-empty plan on an unchanged snapshot only when the world scan itself found zero candidates (s_lastNoCandidates).
+            // A plan that is empty only because s_eye or s_noAuto filtered candidates (s_lastNoCandidates == false) falls through to re-plan,
+            // so a paused camera pan, Auto(..., true) or an s_noAuto toggle never reuses a stale empty plan.
+            if (ReferenceEquals(snap, s_lastSnap) && s_lastNoCandidates && s_api.IsEmpty && s_lastMaxRopes == Rules.MaxRopes)
             {
                 Interlocked.Increment(ref s_frame);
                 return;
             }
-            if (s_api.IsEmpty)
+            if (s_api.IsEmpty && !HasAnyCandidate(snap))
             {
-                bool anyCandidate = false;
-                foreach (var cg in snap.Cages)
-                    if (!cg.Occupant.IsNone) { anyCandidate = true; break; }
-                if (!anyCandidate)
-                    foreach (var c in snap.Characters)
-                        if (!c.Animal && (c.Shackled || !c.CarriedBy.IsNone)) { anyCandidate = true; break; }
-                if (!anyCandidate)
-                {
-                    s_plan = s_emptyPlan;
-                    s_wanted = s_emptyWanted;
-                    s_lastSnap = snap;
-                    s_lastMaxRopes = Rules.MaxRopes;
-                    Interlocked.Increment(ref s_frame);
-                    return;
-                }
+                s_plan = s_emptyPlan;
+                s_wanted = s_emptyWanted;
+                s_lastSnap = snap;
+                s_lastMaxRopes = Rules.MaxRopes;
+                s_lastNoCandidates = true;   // set only in this genuine zero-candidate branch
+                Interlocked.Increment(ref s_frame);
+                return;
             }
+            s_lastNoCandidates = false;      // candidates (or API ropes) exist: rebuild the full plan below
             s_factList.Clear(); s_facts.Clear();
-            foreach (var c in snap.Characters)
+            var chars = snap.Characters;
+            for (int i = 0; i < chars.Count; i++)
             {
+                var c = chars[i];
                 var f = new RopeFacts
                 {
                     Id = GameAccess.IdNumber(c.Id.Slot, unchecked((uint)c.Id.Generation)), Squad = c.SquadId, Faction = c.Faction,
@@ -197,11 +213,14 @@ public static class RopeGame
                 };
                 s_factList.Add(f); s_facts[f.Id] = f;
             }
-            if (GameAccess.HostCamera?.Invoke(__instance) is { } cam && GameAccess.CameraEye is { } eyeOf) s_eye = eyeOf(cam);
             s_cages.Clear();
-            foreach (var cg in snap.Cages)
+            var cages = snap.Cages;
+            for (int i = 0; i < cages.Count; i++)
+            {
+                var cg = cages[i];
                 if (!cg.Occupant.IsNone)
                     s_cages.Add(new RopeCage(GameAccess.IdNumber(cg.Occupant.Slot, unchecked((uint)cg.Occupant.Generation)), cg.Position, cg.Yaw, Restrains(cg.Record)));
+            }
             HashSet<long>? noAuto = s_noAuto.IsEmpty ? null : s_noAuto.Where(kv => !kv.Value.IsEmpty).Select(kv => kv.Key).ToHashSet();
             s_plan = RopeRules.Decide(s_factList, s_api.Values, s_eye, Rules, out var anchors, s_cages, noAuto);
             s_wanted = anchors.Count == 0 ? s_emptyWanted : new HashSet<long>(anchors);

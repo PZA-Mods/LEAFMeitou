@@ -228,14 +228,11 @@ public static class ClothDecide
 
     public static ClothChoice Of(CharacterPart part, string? wornPath, SkeletonRig body, string bodySkelName)
     {
-        // Check the cache first: run-time / missing-file decisions are never stored in s_choice, so a hit avoids repeat File.Exists syscalls.
-        string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-") + (Patches.Garments.NewCapes ? "|d" : "");
-        if (s_choice.TryGetValue(key, out var cached)) return cached;
-
         // Another code mod may draw a worn part with a mesh it made at run time: part.Mesh is then that mod's own name (no resource lookup
         // finds it), not the record's file. LEAF cannot rig a mesh that is not a file, so the part stays as that mod draws it. Not cached
         // (such names are often new per character and per wound) and logged as one counted rule line, not one line per mesh.
         // The lookup may answer with that mod's own name too (2026-12-21): what counts is whether there is a file.
+        // OnDisk is checked BEFORE s_choice so a cached key can never answer for a run-time path that is not on disk.
         if (RunTimeMesh.OnDisk(wornPath) is null)
         {
             if (GeneratedBy(part) is { } own)
@@ -252,30 +249,38 @@ public static class ClothDecide
                 Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
                 return m;
             }
+            // wornPath == null (lookup found no mesh): decide uncached so Hat/Hair choices made without a file are never cached under
+            // bare part.Mesh where they could collide across wearers/slots or with a non-null wornPath. Decide with wornPath == null reads no mesh file.
+            return DecideLogged(part, wornPath, body, out _);
         }
+        string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-") + (Patches.Garments.NewCapes ? "|d" : "");
+        if (s_choice.TryGetValue(key, out var cached)) return cached;
         bool noFile = false;
-        var choice = s_choice.GetOrAdd(key, _ =>
-        {
-            ClothChoice c;
-            try { c = Decide(part, wornPath, body); }
-            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-            {   // 2026-12-21 (a Linux player's log): the game's lookup named a file that is not on disk (another mod's run-time mesh under a
-                // folder that was never made). Like a generated mesh: it stays as that mod draws it; one counted line, not cached.
-                noFile = true;
-                Interlocked.Increment(ref s_generated);
-                var m = new ClothChoice(ClothKind.Skip, "its mesh file is not on disk (another mod's run-time mesh?): LEAF leaves it as it is drawn");
-                Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
-                return m;
-            }
-            catch (Exception e) { c = new ClothChoice(ClothKind.Skip, "decision failed: " + e.GetType().Name + ": " + e.Message); }
-            var inv = CultureInfo.InvariantCulture;
-            Leaf.Log(Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none",
-                c.Kind switch { ClothKind.Cloth => "CLOTH", ClothKind.Cape => "CAPE (hand rig)", ClothKind.Pack => "PACK (strap tassels)", ClothKind.Head => "HEAD (tails only, if leafcore finds any)", ClothKind.Strips => "STRIPS (armour still, its strips only, if leafcore finds any)", ClothKind.Hair => "HAIR (LEAF Hair strands, when the Hair setting is on)", _ => "still" }, c.Why,
-                c.LoosePct >= 0 ? (100 * c.LoosePct).ToString("0", inv) + "%" : "-"));
-            return c;
-        });
+        var choice = s_choice.GetOrAdd(key, _ => DecideLogged(part, wornPath, body, out noFile));
         if (noFile) s_choice.TryRemove(key, out _);
         return choice;
+    }
+
+    static ClothChoice DecideLogged(CharacterPart part, string? wornPath, SkeletonRig body, out bool noFile)
+    {
+        noFile = false;
+        ClothChoice c;
+        try { c = Decide(part, wornPath, body); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {   // 2026-12-21 (a Linux player's log): the game's lookup named a file that is not on disk (another mod's run-time mesh under a
+            // folder that was never made). Like a generated mesh: it stays as that mod draws it; one counted line, not cached.
+            noFile = true;
+            Interlocked.Increment(ref s_generated);
+            var m = new ClothChoice(ClothKind.Skip, "its mesh file is not on disk (another mod's run-time mesh?): LEAF leaves it as it is drawn");
+            Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
+            return m;
+        }
+        catch (Exception e) { c = new ClothChoice(ClothKind.Skip, "decision failed: " + e.GetType().Name + ": " + e.Message); }
+        var inv = CultureInfo.InvariantCulture;
+        Leaf.Log(Strings.Format("log.decide", Path.GetFileName(wornPath ?? part.Mesh), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none",
+            c.Kind switch { ClothKind.Cloth => "CLOTH", ClothKind.Cape => "CAPE (hand rig)", ClothKind.Pack => "PACK (strap tassels)", ClothKind.Head => "HEAD (tails only, if leafcore finds any)", ClothKind.Strips => "STRIPS (armour still, its strips only, if leafcore finds any)", ClothKind.Hair => "HAIR (LEAF Hair strands, when the Hair setting is on)", _ => "still" }, c.Why,
+            c.LoosePct >= 0 ? (100 * c.LoosePct).ToString("0", inv) + "%" : "-"));
+        return c;
     }
 
     static ClothChoice Decide(CharacterPart part, string? wornPath, SkeletonRig body)

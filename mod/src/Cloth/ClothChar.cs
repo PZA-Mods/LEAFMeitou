@@ -158,18 +158,46 @@ public sealed unsafe class ClothChar
     static float s_lastWind;
     public static float LastWind => Volatile.Read(ref s_lastWind);
 
-    /// <summary>The look's pack / weapon capsules this driver has (LookColliders.Apply's key; default: none set yet).</summary>
-    public ExtraCapsKey ExtraKey;
+    /// <summary>The look's pack / weapon capsules this driver has (LookColliders.Apply's key; null: none set yet).</summary>
+    public object? ExtraKey;
+    readonly ExtraCapsSlot _extraSlot = new();
     public int ExtraCount;
+
+    /// <summary>Lock-free check for LookColliders.Apply: true when this typed key is already applied (and ExtraKey was not replaced externally).</summary>
+    internal bool HasExtraCaps(ExtraCapsKey key)
+    {
+        var b = _extraSlot.Current;
+        return b is not null && !b.IsLegacy && b.Key == key && ReferenceEquals(b.Published, ExtraKey);
+    }
 
     /// <summary>Sets the driver's extra colliders (leafcore ABI 12, all or nothing), under the lock: never during its step. False: refused (logged;
     /// leafcore leaves the set empty), the key is still taken so the same set is not retried every frame.</summary>
-    public unsafe bool SetExtraCaps(LeafBoneCap[] caps, ExtraCapsKey key)
+    public unsafe bool SetExtraCaps(LeafBoneCap[] caps, object key)
+    {
+        bool hp = CapeChar.HasPackCaps(caps);
+        ExtraCapsBox box = key switch
+        {
+            ExtraCapsKey ek => ExtraCapsBox.Typed(ek, hp, key),
+            ValueTuple<LookCaps?, bool, bool> t => ExtraCapsBox.Typed(new ExtraCapsKey(t.Item1, t.Item2, t.Item3, true), hp, key),
+            _ => ExtraCapsBox.Legacy(key, hp, key),
+        };
+        return SetExtraCapsImpl(caps, box, key);
+    }
+
+    /// <summary>Typed SetExtraCaps for LookColliders.Apply; publishes public ExtraKey as the baseline (Caps, Backpack, Weapons) tuple.</summary>
+    internal unsafe bool SetExtraCapsCore(LeafBoneCap[] caps, ExtraCapsKey key)
+    {
+        object fieldVal = (key.Caps, key.Backpack, key.Weapons);
+        return SetExtraCapsImpl(caps, ExtraCapsBox.Typed(key, CapeChar.HasPackCaps(caps), fieldVal), fieldVal);
+    }
+
+    unsafe bool SetExtraCapsImpl(LeafBoneCap[] caps, ExtraCapsBox box, object? fieldValue)
     {
         lock (Lock)
         {
             if (Off || Driver.IsClosed) return false;
-            ExtraKey = key;
+            ExtraKey = fieldValue;
+            _extraSlot.Publish(box);
             int rc;
             fixed (LeafBoneCap* p = caps) rc = LeafCore.leaf_driver_set_extra_caps(Driver, caps.Length == 0 ? null : p, caps.Length);
             if (rc != LeafCore.Ok)

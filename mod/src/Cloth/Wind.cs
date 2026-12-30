@@ -77,15 +77,33 @@ public static unsafe class Wind
     public static long BonePushes, BeadPushes, CapePushes, ZeroPushes, SpeedFaults;
     static long s_bone0, s_bead0, s_cape0;
     const int MaxSampledPushes = 16;
-    static int s_pushCount;
-    static readonly ConcurrentDictionary<string, float> s_lastPush = new(StringComparer.Ordinal);
+    static int s_pushCount;   // maintained inside s_pushSampleLock (= s_lastPush.Count); Volatile-read outside as a cheap pre-check
+    static readonly Dictionary<string, float> s_lastPush = new(StringComparer.Ordinal);
+    static readonly object s_pushSampleLock = new();
+    static readonly List<KeyValuePair<string, float>> s_pushDrain = new(MaxSampledPushes);
 
     static bool ShouldSamplePush() => Volatile.Read(ref s_pushCount) < MaxSampledPushes;
 
     static void RecordPush(string key, float value)
     {
-        if (s_lastPush.TryAdd(key, value))
-            Interlocked.Increment(ref s_pushCount);
+        lock (s_pushSampleLock)
+        {
+            if (!s_lastPush.ContainsKey(key) && s_lastPush.Count >= MaxSampledPushes) return;
+            s_lastPush[key] = value;   // latest value per sampled wearer (upsert, not first-push TryAdd)
+            Volatile.Write(ref s_pushCount, s_lastPush.Count);
+        }
+    }
+
+    /// <summary>Atomically drains and clears the sampled pushes (shared lock with RecordPush so a reset cannot race a push).</summary>
+    internal static void DrainPushSamples(List<KeyValuePair<string, float>> into)
+    {
+        into.Clear();
+        lock (s_pushSampleLock)
+        {
+            foreach (var kv in s_lastPush) into.Add(kv);
+            s_lastPush.Clear();
+            Volatile.Write(ref s_pushCount, 0);
+        }
     }
 
     /// <summary>Real milliseconds (the plugin's GetTickCount64); the offline check replaces it.</summary>
@@ -445,15 +463,15 @@ public static unsafe class Wind
     {
         var f = s_frame; var inv = CultureInfo.InvariantCulture;
         long b = Interlocked.Read(ref BonePushes), d = Interlocked.Read(ref BeadPushes), cp = Interlocked.Read(ref CapePushes);
+        DrainPushSamples(s_pushDrain);
+        s_pushDrain.Sort(static (x, y) => string.CompareOrdinal(x.Key, y.Key));   // format outside the sample lock
         var sb = new StringBuilder();
         int n = 0;
-        foreach (var kv in s_lastPush.OrderBy(k => k.Key, StringComparer.Ordinal))
+        foreach (var kv in s_pushDrain)
         {
             if (n++ >= 8) { sb.Append(" ..."); break; }
             sb.Append(n == 1 ? "" : ", ").Append(kv.Key).Append(' ').Append(kv.Value.ToString("0.#", inv));
         }
-        s_lastPush.Clear();
-        Volatile.Write(ref s_pushCount, 0);
         float camSpeed = f.Forced ? f.ForcedSpeed : s_cameraSpeed;
         Leaf.Log(Strings.Format("wind.five", (camSpeed / UnitsPerMetre).ToString("0.00", inv), F3(s_rawDir.X), F3(s_rawDir.Y), f.Forced ? "forced" : "scheduled",
             s_stormWeather, F2(s_stormStrength), F2(f.Storm), F2(s_stormTarget), F3(f.DirX), F3(f.DirZ), F2(f.GustBone),
@@ -473,8 +491,7 @@ public static unsafe class Wind
         s_stateInit = false; s_haveTarget = false; s_dead = false; s_stormDead = false; s_stormWasOn = false;
         s_tx = 1; s_tz = 0; s_readClock = -1; s_lastClock = -1; s_stormFactor = 1; s_stormTarget = 1; s_stormStrength = 0;
         s_stormWeather = ""; s_stormReadMs = 0; s_stormLogMs = 0; s_minuteMs = 0; s_fiveMs = 0; s_lastRealMs = 0; s_gen = int.MinValue;
-        s_lastPush.Clear();
-        Volatile.Write(ref s_pushCount, 0);
+        lock (s_pushSampleLock) { s_lastPush.Clear(); Volatile.Write(ref s_pushCount, 0); }
         lock (s_sharedLock) { s_sharedInit = false; Volatile.Write(ref s_sharedBox, null); }
     }
 }

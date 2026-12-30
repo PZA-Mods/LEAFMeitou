@@ -265,6 +265,10 @@ public static class RigPatches
     }
 
     // ---------------------------------------------------------------- R1: the extended rig
+    /// <summary>R1 pick filter: only a non-skip decision on a worn mesh that is a file on disk (run-time mesh names stay as their mod draws them).</summary>
+    internal static bool PickableWorn(ClothChoice choice, string? wornPath) =>
+        choice.Kind != ClothKind.Skip && RunTimeMesh.OnDisk(wornPath) is not null;
+
     static void BodyRigPostfix(object __instance, CharacterAppearance c, string bodyPath, ref SkeletonRig? __result)
     {
         var ctx = t_ctx;
@@ -291,8 +295,7 @@ public static class RigPatches
                 if (part.Mode != AttachMode.SharedSkeleton) continue;
                 string? wornPath = rigs.FindMesh(part.Mesh);
                 var choice = ClothDecide.Of(part, wornPath, __result, skelName);
-                // ClothDecide already skips non-disk meshes; only check wornPath here when a non-skip decision was returned.
-                if (choice.Kind == ClothKind.Skip || wornPath is null) continue;
+                if (!PickableWorn(choice, wornPath)) continue;
                 if (picked.Any(p => string.Equals(Path.GetFileName(p.WornPath), Path.GetFileName(wornPath), StringComparison.OrdinalIgnoreCase))) continue;   // one rig per mesh
                 picked.Add((part, wornPath!, choice));
             }
@@ -688,14 +691,21 @@ public static class RigPatches
                     }
                 }
                 t0 = LeafTime.Add(LeafTime.Part.Cloth, t0);
-                if (ext.Beads.Length > 0) { CapeChar.KeyOfState = null; CapeChar.KeyRenderer = __instance; CapeChar.KeyOfWithRenderer = s_keyOf; }   // the hand-rig cape's c:slot.gen id
-                foreach (var bsg in ext.Beads)
+                if (ext.Beads.Length > 0)
                 {
-                    var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : bsg.Spec.Kind == WeaponSash.Kind ? SashChar.StepFn : bsg.Spec.Kind == HairRig.Kind ? HairRig.StepFn : BeadStep;   // hand-rig capes: the cape step; weapon sashes; LEAF Hair; beads: WP-F's
-                    if (step is null) continue;
-                    try { step(state, asset, ext, bsg, bones, previous, world); }
-                    catch (Exception e) { Leaf.Exception(bsg.Spec.Kind + " step", e); }
-                    t0 = LeafTime.Add(bsg.Spec.Kind == HandRig.Kind ? LeafTime.Part.Cape : bsg.Spec.Kind == WeaponSash.Kind ? LeafTime.Part.Sash : bsg.Spec.Kind == HairRig.Kind ? LeafTime.Part.Hair : LeafTime.Part.Beads, t0);
+                    CapeChar.KeyOfState = null; CapeChar.KeyRenderer = __instance; CapeChar.KeyOfWithRenderer = s_keyOf;   // the hand-rig cape's c:slot.gen id
+                    try
+                    {
+                        foreach (var bsg in ext.Beads)
+                        {
+                            var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : bsg.Spec.Kind == WeaponSash.Kind ? SashChar.StepFn : bsg.Spec.Kind == HairRig.Kind ? HairRig.StepFn : BeadStep;   // hand-rig capes: the cape step; weapon sashes; LEAF Hair; beads: WP-F's
+                            if (step is null) continue;
+                            try { step(state, asset, ext, bsg, bones, previous, world); }
+                            catch (Exception e) { Leaf.Exception(bsg.Spec.Kind + " step", e); }
+                            t0 = LeafTime.Add(bsg.Spec.Kind == HandRig.Kind ? LeafTime.Part.Cape : bsg.Spec.Kind == WeaponSash.Kind ? LeafTime.Part.Sash : bsg.Spec.Kind == HairRig.Kind ? LeafTime.Part.Hair : LeafTime.Part.Beads, t0);
+                        }
+                    }
+                    finally { CapeChar.KeyRenderer = null; CapeChar.KeyOfWithRenderer = null; }   // never pin a renderer on this worker thread across frames/worlds
                 }
             }
             else ClothTable.Drop(state);
