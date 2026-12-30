@@ -32,7 +32,7 @@ public static class Leaf
     public static volatile string OffWhy = "";
     public static Action<string> LogSink = _ => { };
     public static string CoreVersion = "";
-    public static string ModVersion = "0.6.24";
+    public static string ModVersion = "0.6.30";
 
     public static string Folder = "";        // Kenshi\mods\LEAFMeitou
     public static string KenshiDir = "";
@@ -106,7 +106,8 @@ public static class Leaf
     public static void SetFolders(string modFolder)
     {
         Folder = modFolder;
-        KenshiDir = Path.GetFullPath(Path.Combine(modFolder, "..", ".."));
+        (KenshiDir, string how) = KenshiFolder.Find(modFolder);
+        Log(KenshiDir.Length > 0 ? Strings.Format("log.kenshi", KenshiDir, how) : Strings.Format("log.kenshi_missing", how));
         CacheDir = Path.Combine(modFolder, "cache", "autorig");
         RigFilesDir = Path.Combine(modFolder, "cache", "meitou");
         RecordDir = Path.Combine(modFolder, "recordings");

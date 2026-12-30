@@ -132,7 +132,7 @@ public static class ClothDecide
     }
 
     /// <summary>A worn mesh's vertex blocks with their raw bone assignments (the shared block, then each submesh's own; as MeshFile.h).</summary>
-    static IEnumerable<(Vector3[] Pos, List<OgreBoneAssignment> Asg)> Blocks(OgreMesh m)
+    internal static IEnumerable<(Vector3[] Pos, List<OgreBoneAssignment> Asg)> Blocks(OgreMesh m)
     {
         if (m.SharedVertexData?.ReadPositions() is { } sp) yield return (sp, m.BoneAssignments);
         foreach (var s in m.SubMeshes)
@@ -232,12 +232,22 @@ public static class ClothDecide
         // finds it), not the record's file. LEAF cannot rig a mesh that is not a file, so the part stays as that mod draws it. Not cached
         // (such names are often new per character and per wound) and logged as one counted rule line, not one line per mesh.
         // The lookup may answer with that mod's own name too (2026-12-21): what counts is whether there is a file.
-        if (RunTimeMesh.OnDisk(wornPath) is null && GeneratedBy(part) is { } own)
+        if (RunTimeMesh.OnDisk(wornPath) is null)
         {
-            Interlocked.Increment(ref s_generated);
-            var g = new ClothChoice(ClothKind.Skip, GeneratedWhy(part.Mesh, own));
-            Leaf.LogRule("cloth choice generated", Strings.Format("log.decide", part.Mesh, part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", g.Why, "-"));
-            return g;
+            if (GeneratedBy(part) is { } own)
+            {
+                Interlocked.Increment(ref s_generated);
+                var g = new ClothChoice(ClothKind.Skip, GeneratedWhy(part.Mesh, own));
+                Leaf.LogRule("cloth choice generated", Strings.Format("log.decide", part.Mesh, part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", g.Why, "-"));
+                return g;
+            }
+            if (wornPath is not null)
+            {
+                Interlocked.Increment(ref s_generated);
+                var m = new ClothChoice(ClothKind.Skip, "its mesh file is not on disk (another mod's run-time mesh?): LEAF leaves it as it is drawn");
+                Leaf.LogRule("cloth choice no file", Strings.Format("log.decide", Path.GetFileName(wornPath), part.Record?.Name ?? "?", part.Slot?.ToString() ?? "none", "still", m.Why, "-"));
+                return m;
+            }
         }
         string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-") + (Patches.Garments.NewCapes ? "|d" : "");
         bool noFile = false;
@@ -433,7 +443,7 @@ public static class LeafJsonRules
     public sealed record Rule(string? Mesh, string? Item, string? Use, bool? AutoCloth, string? RigMesh, bool Force = false, string? Feel = null, bool Cloak = false,
                               string[]? Chains = null, string? Preset = null, float? MaxSwing = null,
                               RuleTuning? Tuning = null, IReadOnlyDictionary<string, RuleTuning>? Rigs = null, RuleSpread? Spread = null, RuleFlight? Flight = null,
-                              string? Pin = null, bool Wrap = false, float? Air = null, RuleSash? Sash = null, RuleRegion[]? Regions = null, float? Trail = null, string? Drape = null);
+                              string? Pin = null, bool Wrap = false, float? Air = null, RuleSash? Sash = null, RuleRegion[]? Regions = null, float? Trail = null, string? Drape = null, string? WhenDown = null);
 
     /// <summary>leaf.json "air" (2026-12-04, the poncho's loft; the user: "I LIKED when it got full loft"): how strongly the XPBD cape solver's
     /// air acts on this item's hand rig (its air density x air), AirMin..AirMax; none = 1 (XPBD's default). The legacy solver ignores it.</summary>
@@ -910,7 +920,7 @@ public static class LeafJsonRules
                         { Leaf.Log(Strings.Format("log.leafjson_pin_bad", label, pwWhy ?? "")); continue; }
                         if (pwWarn is not null) Leaf.Log(Strings.Format("log.leafjson_pin_bad", label, pwWarn));
                         rules.Add(new Rule(mesh, S("item"), use, auto, S("rig_mesh"), force, feel, cloak, chains, S("preset")?.ToLowerInvariant(), maxSwing, TuningOf(it), RigsOf(it), spread, FlightOf(it, label, spread),
-                                           pin, wrap, Num(it, "air", AirMin, AirMax), sash, RegionsOf(it), Num(it, "trail", TrailMin, TrailMax), DrapeWord(it)));
+                                           pin, wrap, Num(it, "air", AirMin, AirMax), sash, RegionsOf(it), Num(it, "trail", TrailMin, TrailMax), DrapeWord(it), S("when_down")?.ToLowerInvariant()));
                     }
                 list.Add(new FileRules(label, rules));
                 Leaf.Log(Strings.Format("log.leafjson", label, rules.Count, rules.Count(r => r.RigMesh is not null)));
@@ -930,18 +940,18 @@ public static class LeafJsonRules
     }
 
     /// <summary>The file <paramref name="file"/> of every enabled mod that has one, in load order (label, path); LEAF's own folders are skipped.</summary>
-    internal static IEnumerable<(string, string)> ModFiles(string file)
+    public static IEnumerable<(string, string)> ModFiles(string file)
     {
         string cfg = Path.Combine(Leaf.KenshiDir, "data", "mods.cfg");
         if (Leaf.KenshiDir.Length == 0 || !File.Exists(cfg)) yield break;
-        string workshop = Path.GetFullPath(Path.Combine(Leaf.KenshiDir, "..", "..", "workshop", "content", "233860"));
+        string? workshop = KenshiFolder.Workshop(Leaf.KenshiDir, Leaf.Folder);
         foreach (var line in File.ReadAllLines(cfg))
         {
             string name = Path.GetFileNameWithoutExtension(line.Trim());
             if (name.Length == 0 || name.Equals("LEAF", StringComparison.OrdinalIgnoreCase) || name.Equals("LEAFMeitou", StringComparison.OrdinalIgnoreCase)) continue;
             string local = Path.Combine(Leaf.KenshiDir, "mods", name, file);
             if (File.Exists(local)) { yield return (name + "/" + file, local); continue; }
-            if (!Directory.Exists(workshop)) continue;
+            if (workshop is null || !Directory.Exists(workshop)) continue;
             foreach (var dir in Directory.EnumerateDirectories(workshop))
                 if (File.Exists(Path.Combine(dir, name + ".mod")) && File.Exists(Path.Combine(dir, file))) { yield return (name + "/" + file + " (Workshop)", Path.Combine(dir, file)); break; }
         }

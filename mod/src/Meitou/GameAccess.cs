@@ -25,23 +25,22 @@ public static partial class GameAccess
     public static AccessTools.FieldRef<object, Matrix4x4[]> StateBones = null!, StatePrevious = null!;
     public static AccessTools.FieldRef<object, Matrix4x4> StateWorld = null!;
     public static AccessTools.FieldRef<object, object?> StateAsset = null!;
-    public static AccessTools.FieldRef<object, long> StatePosed = null!;
-    public static AccessTools.FieldRef<object, BonePose?> StatePosedRagdoll = null!;   // the ragdoll bones the last pose used (null: none)
+    public static AccessTools.FieldRef<object, BonePose?>? StatePosedRagdoll;   // the ragdoll bones the last pose used (null: none)
     // CharacterAsset
     public static AccessTools.FieldRef<object, SkeletonRig> AssetRig = null!;
     public static AccessTools.FieldRef<object, BodyShapeData?> AssetShape = null!;
     public static AccessTools.FieldRef<object, CharacterAppearance> AssetAppearance = null!;
     public static AccessTools.FieldRef<object, List<(LayerDef Def, float Time)>> AssetFixed = null!;
-    public static AccessTools.FieldRef<object, bool> AssetIsIcon = null!;
     // CharacterContent
     public static PropertyInfo ContentRigs = null!;   // CharacterRigs Rigs { get; }
-    public static PropertyInfo ContentMessages = null!;   // List<string> Messages { get; }
+    public static PropertyInfo? ContentMessages;   // List<string> Messages { get; }
     // GameHost
-    public static AccessTools.FieldRef<object, object> HostSession = null!, HostDevConsoleHost = null!;
+    public static AccessTools.FieldRef<object, object> HostSession = null!;
+    public static AccessTools.FieldRef<object, object>? HostDevConsoleHost;
     public static AccessTools.FieldRef<object, object?>? HostAgentChannel;
     // DevConsoleHost
-    public static AccessTools.FieldRef<object, object> ConsoleHostConsole = null!;
-    public static AccessTools.FieldRef<object, bool> ConsoleHostRegistered = null!;
+    public static AccessTools.FieldRef<object, object>? ConsoleHostConsole;
+    public static AccessTools.FieldRef<object, bool>? ConsoleHostRegistered;
     // AgentChannel
     // The agent test channel is a developer tool: OPTIONAL (2026-12-23). Meitou 0.46.0 replaced its folder (ControlDir) with a TCP socket (Socket),
     // and that one missing name kept all of LEAF off. Null = no channel here; the console prints the reply instead (HostPatches.Reply).
@@ -50,20 +49,32 @@ public static partial class GameAccess
     // SkeletonRig._linked (no public getter)
     public static FieldInfo? RigLinked;
 
-    /// <summary>Resolves everything; returns the names that failed (empty = all there).</summary>
+    /// <summary>Offline check only: names treated as gone from the game (a type, field, property or method), to prove what each one costs.</summary>
+    public static HashSet<string>? PretendMissing;
+    public static bool Gone(string name) => PretendMissing?.Contains(name) == true;
+
+    /// <summary>Names the extended rigs need (cloth, capes, hair, beads) and nothing else does: without one of them only those stay off.</summary>
+    public static readonly List<string> MissingForRigs = [];
+    /// <summary>Names only a small thing needs (a log line, a console command): LEAF runs without them.</summary>
+    public static readonly List<string> MissingOptional = [];
+
+    /// <summary>Resolves everything; returns the names LEAF cannot run without (empty = all there). See also <see cref="MissingForRigs"/> and
+    /// <see cref="MissingOptional"/> (2026-12-26: one renamed console field used to keep all of LEAF off).</summary>
     public static List<string> Resolve()
     {
         var missing = new List<string>();
+        MissingForRigs.Clear(); MissingOptional.Clear();
+        var all = missing;
         var asm = typeof(global::Meitou.Modding.IMod).Assembly;
         Type T(string name)
         {
-            var t = asm.GetType(name);
+            var t = Gone(name[(name.LastIndexOfAny(['.', '+']) + 1)..]) ? null : asm.GetType(name);
             if (t is null) missing.Add("type " + name);
             return t ?? typeof(object);
         }
         AccessTools.FieldRef<object, F> Fr<F>(Type t, string field)
         {
-            var fi = AccessTools.Field(t, field);
+            var fi = t == typeof(object) || Gone(field) ? null : AccessTools.Field(t, field);
             if (fi is null || !typeof(F).IsAssignableFrom(fi.FieldType) && !(fi.FieldType.IsValueType && fi.FieldType == typeof(F)))
             {
                 missing.Add($"field {t.Name}.{field} ({(fi is null ? "absent" : fi.FieldType.Name)})");
@@ -77,11 +88,13 @@ public static partial class GameAccess
         CharacterContent = T(NsChars + "CharacterContent");
         CharacterAsset = T(NsChars + "CharacterAsset");
         GameHost = T("Meitou.Game.GameHost");
-        CharacterDrawList = T(NsFrame + "CharacterDrawList");
-        DevConsoleHost = T("Meitou.Game.DevTools.DevConsoleHost");
+        CharacterDrawList = T(NsFrame + "CharacterDrawList");   // the fills are found by it
         if (missing.Count > 0) return missing;
+        missing = MissingOptional;   // T and Fr add to the list of the moment
+        DevConsoleHost = T("Meitou.Game.DevTools.DevConsoleHost");
+        missing = all;
 
-        var statesField = AccessTools.Field(CharacterRenderer, "_states");
+        var statesField = Gone("_states") ? null : AccessTools.Field(CharacterRenderer, "_states");
         if (statesField is null || !typeof(System.Collections.IDictionary).IsAssignableFrom(statesField.FieldType)) missing.Add("field CharacterRenderer._states");
         else RendererStates = AccessTools.FieldRefAccess<System.Collections.IDictionary>(CharacterRenderer, "_states");
 
@@ -89,28 +102,28 @@ public static partial class GameAccess
         StatePrevious = Fr<Matrix4x4[]>(CharState, "Previous");
         StateWorld = Fr<Matrix4x4>(CharState, "World");
         StateAsset = Fr<object?>(CharState, "Asset");
-        StatePosed = Fr<long>(CharState, "Posed");
-        StatePosedRagdoll = Fr<BonePose?>(CharState, "PosedRagdoll");
 
         AssetRig = Fr<SkeletonRig>(CharacterAsset, "Rig");
         AssetShape = Fr<BodyShapeData?>(CharacterAsset, "Shape");
         AssetAppearance = Fr<CharacterAppearance>(CharacterAsset, "Appearance");
-        AssetFixed = Fr<List<(LayerDef Def, float Time)>>(CharacterAsset, "Fixed");
-        AssetIsIcon = Fr<bool>(CharacterAsset, "IsIcon");
-
-        ContentRigs = AccessTools.Property(CharacterContent, "Rigs")!;
-        if (ContentRigs is null || ContentRigs.PropertyType != typeof(CharacterRigs)) missing.Add("property CharacterContent.Rigs");
-        ContentMessages = AccessTools.Property(CharacterContent, "Messages")!;
-        if (ContentMessages is null) missing.Add("property CharacterContent.Messages");
-
         HostSession = Fr<object>(GameHost, "Session");
+
+        missing = MissingForRigs;
+        AssetFixed = Fr<List<(LayerDef Def, float Time)>>(CharacterAsset, "Fixed");
+        ContentRigs = Gone("Rigs") ? null! : AccessTools.Property(CharacterContent, "Rigs")!;
+        if (ContentRigs is null || ContentRigs.PropertyType != typeof(CharacterRigs)) missing.Add("property CharacterContent.Rigs");
+
+        missing = MissingOptional;
+        StatePosedRagdoll = Fr<BonePose?>(CharState, "PosedRagdoll");
+        ContentMessages = Gone("Messages") ? null : AccessTools.Property(CharacterContent, "Messages");
+        if (ContentMessages is null || !typeof(List<string>).IsAssignableFrom(ContentMessages.PropertyType)) { ContentMessages = null; missing.Add("property CharacterContent.Messages"); }
         HostDevConsoleHost = Fr<object>(GameHost, "DevConsoleHost");
         ConsoleHostConsole = Fr<object>(DevConsoleHost, "DevConsole");
         ConsoleHostRegistered = Fr<bool>(DevConsoleHost, "ConsoleRegistered");
         ResolveChannel();
 
         RigLinked = AccessTools.Field(typeof(SkeletonRig), "_linked");   // optional: a rebuilt list is the logged fallback
-        return missing;
+        return all;
     }
 
     /// <summary>The agent test channel's lookups. Never in Resolve's missing list: without them only the machine-readable reply is lost.</summary>

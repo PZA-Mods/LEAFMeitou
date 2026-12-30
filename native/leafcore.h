@@ -43,7 +43,7 @@ typedef unsigned int leaf_u32;
 
 enum
 {
-    LEAFCORE_ABI_VERSION = 30,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
+    LEAFCORE_ABI_VERSION = 32,     /* bumped on any change of a struct or a signature below (2: + leaf_chest_*; 3: + leaf_decide_mesh,
                                      leaf_counters' per-body-part pushes, leaf_driver_body_cap; 4: + leaf_attach_*, leaf_lod_*;
                                      5: + leaf_wind_*, leaf_motion_*, leaf_storm_*; 6: + leaf_packsway_*; 7: + leaf_chain_*,
                                      leaf_necklace_*, leaf_inertia_* (the bead solvers); 8: + leaf_beads_mesh, leaf_free;
@@ -76,6 +76,7 @@ enum
                                      28: leaf_tuning.backstop (the coat's floor, LEAF 2026-12-21);
                                      29: leaf_rig_params.drape (leaf.json "drape": a drape recipe, AutoRig.h ApplyDrapeRecipe; 0 = none, 2026-12-24);
                                      30: leaf_tuning.cellCollide, armFat (the "cape" recipe meets the arms, 2026-12-24); leaf_rig_params.drape 4 = skirt;
+                                     31: leaf_cape_set_folds, leaf_cape_get_folds (hero folds on a cape's back, 2026-12-26);
                                      Every ABI is a superset of the one before: a caller built for ABI k works with any leafcore whose
                                      leaf_abi_version() >= k. */
     LEAF_MAX_BODY_CAPS = 16,      /* = acb::MAX_BODY_CAPS (checked at compile time in leafcore.cpp) */
@@ -283,7 +284,8 @@ LEAF_API leaf_i32 LEAF_CALL leaf_driver_body_cap(const leaf_driver* d, leaf_i32 
 /* ---- extra colliders (ABI 12; LEAF\src\AutoClothBones.h acb::ExtraCap / Driver::SetExtraCaps, LEAF 4a9f10d): capsules carried by one
  * body bone each - a worn pack, a back or hip weapon - that the garment's cloth rides over. They pose by their bone every step, after the
  * body capsules, on grids AND chains, and follow the tuning's colliders switch. None set = the driver exactly as before. */
-enum { LEAF_MAX_EXTRA_CAPS = 8, LEAF_BONE_CAP_PACK = 0, LEAF_BONE_CAP_WEAPON = 1 };
+enum { LEAF_MAX_EXTRA_CAPS = 8, LEAF_BONE_CAP_PACK = 0, LEAF_BONE_CAP_WEAPON = 1,
+       LEAF_BONE_CAP_CLOTHES = 2 /* capes only (ABI 32): what is worn under a back cape, XPBD solver */, LEAF_CAPE_MAX_EXTRA_CAPS = 14 };
 typedef struct leaf_bone_cap
 {
     leaf_u32 size;
@@ -1106,6 +1108,11 @@ typedef struct leaf_xpbd_params
 LEAF_API void     LEAF_CALL leaf_xpbd_params_default(leaf_xpbd_params* out);
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_solver(leaf_cape* c, leaf_i32 solver, const leaf_xpbd_params* xp);
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_solver(const leaf_cape* c);
+/* ABI 31: hero folds, 0 = off (default, the cloth is bit-identical to ABI 30) .. 1. Long folds down the cape's back sheets, deepest at
+ * the hem; LEAF_SOLVER_XPBD only, never on front panels, wraps, spreading wings or sheets under five columns.
+ * leaf_cape_get_folds: *waves = the folds of the sheet that has the most (0 = none can), *hem = its hem's fold depth now (rms / width). */
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_folds(leaf_cape* c, float strength);
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_folds(const leaf_cape* c, leaf_i32* waves, float* hem);
 
 
 #ifdef __cplusplus

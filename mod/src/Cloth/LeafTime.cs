@@ -60,6 +60,7 @@ public static class LeafTime
     /// <summary>The 5 s line (the render thread, from Report.Tick); silent while LEAF did nothing.</summary>
     public static void Line()
     {
+        if (Patches.PrepareAhead.Line() is { Length: > 0 } ahead) Leaf.Log(ahead);
         var inv = CultureInfo.InvariantCulture;
         var parts = new List<string>();
         for (int i = 0; i < (int)Part.Count; i++)

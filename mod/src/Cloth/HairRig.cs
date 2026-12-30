@@ -262,12 +262,24 @@ public sealed class HairChar
     public bool Counted => Volatile.Read(ref _counted) == 1;
     public bool Retired => Volatile.Read(ref _counted) == 0;
     static readonly object s_reg = new();
-    static readonly List<HairChar> s_all = new();
+    static readonly List<WeakReference<HairChar>> s_all = new();
+
+    static void PruneDeadLocked()
+    {
+        for (int i = s_all.Count - 1; i >= 0; i--)
+            if (!s_all[i].TryGetTarget(out var h) || h.Retired) s_all.RemoveAt(i);
+    }
+
+    static void RemoveAllLocked(HairChar target)
+    {
+        for (int i = s_all.Count - 1; i >= 0; i--)
+            if (!s_all[i].TryGetTarget(out var h) || ReferenceEquals(h, target) || h.Retired) s_all.RemoveAt(i);
+    }
 
     /// <summary>Leaves its place now (a new look, a reset, or a full table took it). 2026-12-06: Live went down only in the finalizer.</summary>
     public void Retire()
     {
-        if (Interlocked.Exchange(ref _counted, 0) == 1) { Interlocked.Decrement(ref Live); lock (s_reg) s_all.Remove(this); }
+        if (Interlocked.Exchange(ref _counted, 0) == 1) { Interlocked.Decrement(ref Live); lock (s_reg) RemoveAllLocked(this); }
     }
 
     /// <summary>A full table: the hair drawn longest ago (not for GluteChar.IdleMs) gives its place; its wearer makes it again when drawn.</summary>
@@ -276,8 +288,17 @@ public sealed class HairChar
         HairChar? victim = null;
         lock (s_reg)
         {
-            int v = GluteChar.PickVictim(s_all.Select(h => h.DrawnMs).ToArray(), GluteChar.Now(), GluteChar.IdleMs);
-            if (v >= 0) victim = s_all[v];
+            PruneDeadLocked();
+            var live = new List<HairChar>(s_all.Count);
+            for (int i = 0; i < s_all.Count; i++)
+                if (s_all[i].TryGetTarget(out var h) && !h.Retired) live.Add(h);
+            if (live.Count > 0)
+            {
+                var times = new long[live.Count];
+                for (int i = 0; i < live.Count; i++) times[i] = live[i].DrawnMs;
+                int v = GluteChar.PickVictim(times, GluteChar.Now(), GluteChar.IdleMs);
+                if (v >= 0) victim = live[v];
+            }
         }
         if (victim is not null) { victim.Retire(); Interlocked.Increment(ref Evicted); }
     }
@@ -303,7 +324,7 @@ public sealed class HairChar
         _tgM = new Vector3[n]; _tgS = new Vector3[n]; _pm = new Vector3[n]; _anchor = new Matrix4x4[n];
         _caps = new HairCap[d.Colliders.Length];
         Interlocked.Increment(ref Live);
-        lock (s_reg) s_all.Add(this);
+        lock (s_reg) { PruneDeadLocked(); s_all.Add(new WeakReference<HairChar>(this)); }
     }
     ~HairChar() { if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live); }
 

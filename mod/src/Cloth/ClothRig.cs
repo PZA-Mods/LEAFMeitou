@@ -151,7 +151,7 @@ public static class RigStore
         var lazy = s_cloth.GetOrAdd(key,
             _ => new Lazy<ClothRig?>(() => MakeCloth(wornPath, bodySkelName, bodySkelPath, kind, armourClass, armourMaterial, find, forceSheet, pinMode, wrapGrids, regions, drape)));
         if (lazy.IsValueCreated) return lazy.Value;
-        if (AsyncDuringPlay && ClothClock.Fed && !ClothClock.OnTitle && ClothClock.Frames > 30)
+        if (!Patches.PrepareAhead.OnWorker && AsyncDuringPlay && ClothClock.Fed && !ClothClock.OnTitle && ClothClock.Frames > 30)
         {
             EnqueueBackground(key, lazy, wornPath);
             return null;

@@ -29,6 +29,7 @@ public sealed unsafe class CapeChar
     readonly int _nb, _nc;
     readonly int[] _row;             // cloth row k -> extended-rig handle (Seg.Base + the HandRig index of the same bone name)
     readonly float[] _body, _out;
+    readonly float[] _lastBody;   // the body of the last WRITTEN step (HeldCarry)
     readonly Matrix4x4[] _last;
     double _tLast; bool _stepped, _wroteOnce;
     Vector3 _origin; bool _haveOrigin;
@@ -36,17 +37,24 @@ public sealed unsafe class CapeChar
     object? _state;
     bool _hasFlight;
     float _trail;            // leaf.json "trail" (0 = off): this item's strips trail like a cape (2026-12-23)
+    bool _banner, _hang;    // leaf.json "preset": "banner", "when_down": "hang" (FreeHang)
+    bool _hanging; FreeHang.Settle _settle; Vector3 _lastAt; float _mps; bool _haveAt; float _limp;
     float _airScale = 1f;   // leaf.json "air" (XPBD's air density x this; 2026-12-04)   // a grid has leaf.json flight poses (ABI 21): ask WasdLink each step
     LeafFlightAirTrack _air = FlightAir.NewTrack();   // 2026-11-30: the air of flight (ABI 23) for this wearer
+    long _foldLogAt;
     int _solver = LeafCore.SolverLegacy;              // 2026-12-01: ABI 26 active solver on this cape handle (leafcore starts Legacy; Step syncs to Solver)
     public static volatile int Solver = LeafCore.SolverXpbd;
     /// <summary>2026-12-04: XPBD takes the whole game time (true); false = the 0.6.2 behaviour, for the offline loft table's "before" only.</summary>
     public static bool XpbdIgnoresSpeedCap = true;
     /// <summary>Offline loft table only: changes XPBD's parameters when a cape selects it (null in the game).</summary>
     public static Func<LeafXpbdParams, LeafXpbdParams>? XpbdForCheck;
+    /// <summary>Hero folds (Settings > Mods, 2026-12-26): long folds down the back of a cape and a scalloped hem. 0 = Off (default).</summary>
+    public static volatile float Folds;
+    float _folds;
+    public static float FoldsOf(string? choice) => choice switch { "Soft" => 0.55f, "Heroic" => 1f, _ => 0f };
     public static int SolverOf(string? choice) => string.Equals(choice, "Legacy", StringComparison.Ordinal) ? LeafCore.SolverLegacy : LeafCore.SolverXpbd;
     public bool Off; public string OffWhy = "";
-    public int Steps, Written, Refused, Frozen;
+    public int Steps, Written, Refused, Frozen, Carried;
     public LeafCapeOut LastOut;
 
     /// <summary>The in-game wind (WP-C): (world position, node scale) -> WORLD wind acceleration, scene units / s^2 (no body share); null = 0.</summary>
@@ -61,7 +69,7 @@ public sealed unsafe class CapeChar
     CapeChar(ExtRig ext, BeadSegment seg, object asset, CapeHandle h, int nb, int nc, int[] row, string id)
     {
         Ext = ext; Seg = seg; Asset = asset; _h = h; _nb = nb; _nc = nc; _row = row; Id = id;
-        _body = new float[nb * 12]; _out = new float[(nb + nc) * 12]; _last = new Matrix4x4[nc];
+        _body = new float[nb * 12]; _lastBody = new float[nb * 12]; _out = new float[(nb + nc) * 12]; _last = new Matrix4x4[nc];
         Interlocked.Increment(ref Live);
         FindGrids();
     }
@@ -114,7 +122,15 @@ public sealed unsafe class CapeChar
                 cc._trail = Math.Clamp(trail, LeafJsonRules.TrailMin, LeafJsonRules.TrailMax);
                 Leaf.LogRule("cape trail " + seg.Spec.WornName, $"LEAF cape '{seg.Spec.WornName}': leaf.json trail {cc._trail:0.##}, {info.Chains} strip(s) and {info.Grids} sheet(s) trail like a cape ({trailFrom})");
             }
+            if (LeafJsonRules.Find(seg.Spec.WornName, null, out var hangFrom) is { } hr)
+            {
+                cc._banner = hr.Preset == FreeHang.Banner; cc._hang = hr.WhenDown == FreeHang.Hang;
+                if (cc._banner && hr.Air is null) cc._airScale = FreeHang.Air;
+                if (cc._banner || cc._hang) Leaf.LogRule("cape free " + seg.Spec.WornName, $"LEAF cape '{seg.Spec.WornName}': leaf.json {(cc._banner ? "preset banner " : "")}{(cc._hang ? "when_down hang " : "")}({hangFrom})");
+            }
             Leaf.LogRule("cape up", Strings.Format("log.cape_up", id, seg.Spec.WornName, nb + nc, info.Grids, info.Chains, nc, info.Body == 1 ? "BODY" : "LOCAL"));
+            string left = System.Runtime.InteropServices.Marshal.PtrToStringUTF8((nint)info.Why) ?? "";   // the grids and chains leafcore left out, with why
+            if (left.Length > 0) Leaf.LogRule("cape left out " + seg.Spec.WornName, $"LEAF cape '{seg.Spec.WornName}': part of the hand rig is not used: {left}");
             if (moved > 0) Leaf.Log(Strings.Format("log.cape_rows", id, seg.Spec.WornName, moved));
             return cc;
         }
@@ -206,14 +222,18 @@ public sealed unsafe class CapeChar
             return ini;
         }
     }
+    /// <summary>The pull back to the modelled shape left at trail 1, per 1/60 s.
+    /// 2026-12-25 (the hood in PZA's Sandboard clips): 0.02 is about 72 units/s2 per unit off the shape and beat the
+    /// air: the hood's strips stood 2.0 units behind at 14 m/s under a cape that streamed out; 0.005 (the banner's) gives 4.4.</summary>
+    public static float StripHold = 0.005f;
     /// <summary>Strips that trail like a cape: the running air lifts them behind the wearer, instead of the hold keeping their modelled shape
-    /// (which hung in front of a leaning runner). t 0 = the settings unchanged, 1 = air drag 6, tip mass 2.5, hold 0.02 (LEAF CapeStep.h
+    /// (which hung in front of a leaning runner). t 0 = the settings unchanged, 1 = air drag 6, tip mass 2.5, hold StripHold (LEAF CapeStep.h
     /// strandTrail, the LEAF Sandbox's CapeStrandTrail). Only this item's copy of the settings; grids do not read these.</summary>
     public static LeafCapeParams TrailParams(LeafCapeParams p, float t)
     {
         if (!(t > 0f)) return p;
         if (t > 1f) t = 1f;
-        p.StrandAirDrag += (6f - p.StrandAirDrag) * t; p.StrandMass += (2.5f - p.StrandMass) * t; p.StrandHoldBody += (0.02f - p.StrandHoldBody) * t;
+        p.StrandAirDrag += (6f - p.StrandAirDrag) * t; p.StrandMass += (2.5f - p.StrandMass) * t; p.StrandHoldBody += (StripHold - p.StrandHoldBody) * t;
         return p;
     }
     /// <summary>The same for a grid (a flag): its pull back to the modelled shape (hold &lt; 0 = LEAF's body default, 0.05) eased to 0.005, the
@@ -223,6 +243,50 @@ public sealed unsafe class CapeChar
         float h = hold < 0f ? 0.05f : hold;
         return h > 0.005f ? h + (0.005f - h) * Math.Clamp(t, 0f, 1f) : h;
     }
+    void TrackSpeed(Vector3 at, float scale, float dt)
+    {
+        if (_haveAt && dt > 1e-4f)
+        {
+            var d = at - _lastAt; d.Y = 0; float v = d.Length() / dt / (10f * MathF.Max(scale, 1e-3f));
+            if (v < 60f) _mps += (v - _mps) * MathF.Min(1f, dt / 0.25f);   // a jump of the node (teleport) is not a speed
+        }
+        if (dt > 0f || !_haveAt) { _lastAt = at; _haveAt = true; }
+    }
+
+    /// <summary>"when_down": "hang": one frame of a wearer whose cloth the state rules put away. False = this item does not hang (or cannot yet).</summary>
+    public bool HangStep(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, int rule, bool simulated, float dtScale, LeafBoneCap[]? extra, object? extraKey)
+    {
+        if (!_hang || Off || !FreeHang.Covers(rule)) return false;
+        _hanging = true;
+        double was = _tLast; float dt = _stepped ? (float)Math.Clamp(ClothClock.GameSeconds - was, 0, 0.5) : 0f;
+        bool limp = FreeHang.Limp(rule);
+        _limp = limp ? MathF.Min(1f, _limp + dt) : MathF.Max(0f, _limp - dt);
+        if (!limp) _settle = default;
+        int a = _row.Length > 0 ? AnchorOf(_row[0]) : 0;
+        Vector3 At(int h, Matrix4x4 w) => Vector3.Transform(Vector3.Transform(Ext.Rig.BindPosition[h], bones[h]), w);
+        bool paused = _stepped && dt <= 0f;
+        if (_wroteOnce && (!simulated || paused || (_settle.Asleep && _settle.Step(At(a, world), At(0, world), 0f, dt)) || !FreeHang.Take(Lod.Frame)))
+        { Hold(bones); Carry(bones); return true; }
+        if (!simulated) return false;
+        Span<Vector3> before = stackalloc Vector3[_nc];
+        for (int k = 0; k < _nc; k++) before[k] = Vector3.Transform(Ext.Rig.BindPosition[_row[k]], _last[k]);
+        bool had = _wroteOnce;
+        Step(bones, previous, world, dtScale, extra, extraKey);
+        Interlocked.Increment(ref FreeHang.Hung);
+        if (limp && had && !Off)
+        {
+            float move = 0f;
+            for (int k = 0; k < _nc; k++) move = MathF.Max(move, Vector3.Distance(before[k], Vector3.Transform(Ext.Rig.BindPosition[_row[k]], _last[k])));
+            if (_settle.Step(At(a, world), At(0, world), move, dt)) Interlocked.Increment(ref FreeHang.Slept);
+        }
+        Leaf.LogRule("cape hang " + Seg.Spec.WornName, $"LEAF cape '{Seg.Spec.WornName}': hangs on while the wearer is {Rule.Name(rule)} (when_down)");
+        return true;
+    }
+    /// <summary>True once after a hang: the cloth goes on from where it is instead of starting from rest.</summary>
+    public bool EndHang() { bool h = _hanging; _hanging = false; _limp = 0f; _settle = default; return h; }
+    public bool AsleepForCheck => _settle.Asleep;
+    int AnchorOf(int h) { while (h >= _nb) h = Ext.Rig.Parent[h]; return Math.Max(h, 0); }
+
     public static void ResetSettingsForCheck() => s_settings = null;
     /// <summary>The offline check: a Liveliness other than the page's (null = the page's).</summary>
     public static int? LevelForCheck;
@@ -273,6 +337,7 @@ public sealed unsafe class CapeChar
             }
             var ini = Settings(out var prm);
             if (_trail > 0f) prm = TrailParams(prm, _trail);
+            if (_banner) { TrackSpeed(wtrans, wsc.Y, gameDt); prm = TrailParams(prm, 1f); }
             var inp = new LeafCapePaletteIn
             {
                 Size = (uint)sizeof(LeafCapePaletteIn), Dt = dt, S = wsc.Y, CapeWind = LeafLive.Current.Gen > 0 ? LeafLive.Current.CapeWind : ini.CapeWind, CapeHold = _trail > 0f ? TrailHold(ini.CapeHold, _trail) : ini.CapeHold, Coat = -1,
@@ -293,6 +358,12 @@ public sealed unsafe class CapeChar
                 var air = FlightAir.Push(ref _air, flyMode, flyMps, wtrans, wrot, 10f * wsc.Y, gameDt, inp.CapeWind);
                 if (air != Vector3.Zero) wind += air;
             }
+            if (_banner && !onTitleNow)
+            {   // a strong wind takes a flag further than a cape; the shape's pull is gone in it and on the move
+                float push = wind.Length() / MathF.Max(wsc.Y, 1e-3f), gain = FreeHang.WindGain(push), hold = FreeHang.Hold(_mps, push);
+                wind *= gain; inp.CapeHold = hold; prm.StrandHoldBody = MathF.Min(prm.StrandHoldBody, hold); prm.StrandHold = MathF.Min(prm.StrandHold, hold);
+            }
+            if (_limp > 0f) wind *= 1f - _limp;   // on the ground the wind lets go within a second, so the cloth can come to rest
             inp.Wind[0] = wind.X; inp.Wind[1] = wind.Y; inp.Wind[2] = wind.Z;
             bool windFed = wind != Vector3.Zero, onTitle = ClothClock.OnTitle;
             var info = new LeafCapeOut { Size = (uint)sizeof(LeafCapeOut) };
@@ -310,6 +381,13 @@ public sealed unsafe class CapeChar
                 }
                 else src = LeafCore.leaf_cape_set_solver(_h, wantSolver, null);
                 if (src == LeafCore.Ok) _solver = wantSolver;
+            }
+            float wantFolds = Folds;
+            if (wantFolds != _folds && LeafCore.leaf_cape_set_folds(_h, wantFolds) == LeafCore.Ok) { _folds = wantFolds; _foldLogAt = Steps + 240; }
+            if (_folds > 0 && _foldLogAt > 0 && Steps >= _foldLogAt)
+            {
+                _foldLogAt = 0; int fw; float fh; LeafCore.leaf_cape_get_folds(_h, &fw, &fh);
+                Leaf.LogRule("cape folds " + Seg.Spec.WornName, $"LEAF cape '{Seg.Spec.WornName}': hero folds {_folds:0.##}: " + (fw > 0 ? $"{fw} fold(s), hem depth {fh * 100:0.#}% of its width" : "none (the XPBD solver and a back sheet of five columns or more needed)"));
             }
             if (_hasFlight)   // 2026-11-29: the wearer's flight mode from PZA's WASD & Controller Support (ground when it is missing / the wearer walks)
                 LeafCore.leaf_cape_set_flight(_h, flyMode, flyMps);
@@ -337,6 +415,7 @@ public sealed unsafe class CapeChar
                 bones[e] = m; _last[k] = m;
                 if (!_wroteOnce && previous is not null && e < previous.Length) previous[e] = m;   // first write: no one-frame smear
             }
+            _body.AsSpan().CopyTo(_lastBody);
             _wroteOnce = true; Written++;
         }
     }
@@ -412,6 +491,25 @@ public sealed unsafe class CapeChar
             for (int k = 0; k < _nc; k++) if (_row[k] < bones.Length) bones[_row[k]] = _last[k];
             if (_stepped) _tLast = ClothClock.GameSeconds;
             Frozen++;
+        }
+    }
+
+    HeldCarry? _carry; Func<int, Matrix4x4>? _written;
+    /// <summary>After a Hold: the held cloth goes along with the body (HeldCarry). A step of its own, so a mod that patches Hold and moves its cloth
+    /// itself (Sashimono's banners) keeps doing that, once.</summary>
+    public void Carry(Matrix4x4[] bones)
+    {
+        if (Off || !_wroteOnce) return;
+        lock (Lock)
+        {
+            if (_written is null)
+            {
+                var at = new int[Seg.Count];
+                for (int k = 0; k < _nc; k++) at[_row[k] - Seg.Base] = k;
+                _written = h => _last[at[h - Seg.Base]];
+            }
+            _carry ??= HeldCarry.Of(Ext, Seg.Base, Seg.Count);
+            if (_carry.Apply(bones, _lastBody, _written)) Carried++;
         }
     }
 
@@ -509,7 +607,7 @@ public sealed unsafe class CapeChar
         CapeChar? cc;
         lock (table)
         {
-            if (gate.Action == ClothAction.Reset) table.Remove(seg);
+            if (gate.Action == ClothAction.Reset && !(gate.Rule == Rule.BackFromHide && table.TryGetValue(seg, out var hung) && hung is not null && hung.EndHang())) table.Remove(seg);
             if (!table.TryGetValue(seg, out cc) || (cc is not null && !ReferenceEquals(cc.Asset, asset)))
             {
                 long key = KeyOfState is { } kf ? kf(state) : long.MinValue;
@@ -518,12 +616,15 @@ public sealed unsafe class CapeChar
                 if (cc is not null) cc.Key = key;
             }
         }
-        if (cc is null || gate.Action == ClothAction.Hide) return;
+        if (cc is null) return;
+        bool put = gate.Action == ClothAction.Hide;
+        if (put && !cc._hang) return;
         cc._state = state;
-        if (gate.Action == ClothAction.Freeze) { cc.Hold(bones); return; }
+        if (gate.Action == ClothAction.Freeze) { cc.Hold(bones); cc.Carry(bones); return; }
         var lc = LookColliders.Of(asset);
         var feel = LeafLive.Current;
-        var extra = lc?.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons).ToArray();
-        cc.Step(bones, previous, world, gate.DtScale, extra, (lc, feel.Backpack, feel.Weapons));
+        var extra = lc?.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons).Concat(lc.Clothes).Take(LeafCore.MaxCapeExtraCaps).ToArray();   // the clothes last (the per-capsule counters)
+        if (put) cc.HangStep(bones, previous, world, gate.Rule, States.Simulated(state), gate.DtScale, extra, (lc, feel.Backpack, feel.Weapons));
+        else cc.Step(bones, previous, world, gate.DtScale, extra, (lc, feel.Backpack, feel.Weapons));
     }
 }

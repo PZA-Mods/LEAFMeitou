@@ -62,18 +62,29 @@ public static class RigPatches
     public static int Reposes => s_reposes;
     public static int WrittenFrames => s_written;
 
-    /// <summary>Patches the game; returns one line per target (what was patched or why not).</summary>
+    /// <summary>LEAF's extended rigs are on: cloth, capes, hair and beads. Off when Meitou's look building changed (2026-12-26): the springs on
+    /// the body's own bones, the body chains, ropes and flags still run, since no rig is extended then.</summary>
+    public static bool RigsOn { get; private set; }
+    /// <summary>Why the rigs are off ("" while on).</summary>
+    public static string RigsOff { get; private set; } = "";
+
+    /// <summary>Patches the game; returns one line per target (what was patched or why not). "MISSING" = LEAF cannot run, "absent" = it runs
+    /// without that part. The look-building targets stand or fall together: a half-patched build could hit the crash traps (docs/rig-patch.md).</summary>
     public static List<string> Apply(Harmony h)
     {
         var lines = new List<string>();
+        var group = new List<MethodBase>();   // the look-building targets patched so far
+        RigsOn = false; RigsOff = ""; FittedPatched = false; SwayTargets = 0;
         var self = typeof(RigPatches);
         HarmonyMethod M(string name) => new(AccessTools.Method(self, name));
         void Patch(Type t, string method, Type[]? args, string? prefix = null, string? postfix = null, string? finalizer = null)
         {
-            var target = args is null ? AccessTools.Method(t, method) : AccessTools.Method(t, method, args);
+            var target = GameAccess.Gone(method) ? null : args is null ? AccessTools.Method(t, method) : AccessTools.Method(t, method, args);
             if (target is null) { lines.Add($"MISSING {t.Name}.{method}"); return; }
+            group.Add(target);
             KeepHookable.Callees(target);   // before the patch compiles it: another mod may hook a small method it calls later on
-            h.Patch(target, prefix is null ? null : M(prefix), postfix is null ? null : M(postfix), null, finalizer is null ? null : M(finalizer));
+            try { h.Patch(target, prefix is null ? null : M(prefix), postfix is null ? null : M(postfix), null, finalizer is null ? null : M(finalizer)); }
+            catch (Exception e) { lines.Add($"MISSING {t.Name}.{method} (found, not patched: {(e.InnerException ?? e).Message})"); return; }
             lines.Add($"patched {t.Name}.{method}({string.Join(", ", target.GetParameters().Select(p => p.ParameterType.Name))})"
                       + $"{(prefix is null ? "" : " prefix")}{(postfix is null ? "" : " postfix")}{(finalizer is null ? "" : " finalizer")}");
         }
@@ -83,28 +94,40 @@ public static class RigPatches
         var live = AccessTools.Inner(cr, "Live");
         s_liveAsset = live is null ? null : AccessTools.Field(live, "Asset");
 
+        // the frame's pose first (R4 + R6): everything of LEAF's needs it
+        if (live is null) lines.Add("MISSING CharacterRenderer+Live");
+        else
+        {
+            Patch(cr, "Repose", [live.MakeByRefType(), GameAccess.CharState], prefix: nameof(ReposePrefix), postfix: nameof(ReposePostfix));   // R4 + R6
+            Patch(cr, "PosePortrait", [live.MakeByRefType()], prefix: nameof(PortraitPrefix));   // R5 (an "in" parameter is a by-ref type)
+            if (lines[^1].StartsWith("MISSING ", StringComparison.Ordinal)) lines[^1] = "absent " + lines[^1][8..] + ": Meitou pads short shapes itself since 0.26";
+        }
+        int rigLines = lines.Count;
+        group.Clear();
+        foreach (var m in GameAccess.MissingForRigs) lines.Add("MISSING " + m);
+
         // R3 (+ context): Build(CharacterAppearance c); after 0.47.1 (#3545, hair fitted under hats) Build(c, bool waitForHair). Found by its first
         // parameter: without this patch no look gets an extended rig, so nothing of LEAF's moves.
-        var build = FindBuild(cc);
+        var build = GameAccess.Gone("Build") ? null : FindBuild(cc);
         if (build is null) lines.Add("MISSING CharacterContent.Build(CharacterAppearance c, ...)");
         else Patch(cc, "Build", [.. build.GetParameters().Select(p => p.ParameterType)], prefix: nameof(BuildPrefix), postfix: nameof(BuildPostfix), finalizer: nameof(BuildFinalizer));
         Patch(cc, "BodyRig", [typeof(CharacterAppearance), typeof(string)], postfix: nameof(BodyRigPostfix));   // R1
         // R2: the private Mesh(string path, int? boneCount, float lodScale, bool shadowLevels, LimbHide? limbs, bool close, bool icon, string? partMap,
         // bool worn) (CharacterContent.cs:646, 0.20.1 / 0.21.0); Meitou 0.22 adds a 10th, GearSway.Bake? sway (:684, the optional "Gear sway"
         // switch bakes a backpack-slot mesh to swing). LimbHide and GearSway are private, so the overload is found by its parameter names.
-        var mesh = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == "Mesh" && m.GetParameters() is { Length: 9 or 10 } ps
+        var mesh = GameAccess.Gone("Mesh") ? null : AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == "Mesh" && m.GetParameters() is { Length: >= 9 } ps
             && ps[0].Name == "path" && ps[0].ParameterType == typeof(string) && ps[1].Name == "boneCount" && ps[1].ParameterType == typeof(int?)
-            && ps[8].Name == "worn" && ps[8].ParameterType == typeof(bool) && (ps.Length == 9 || ps[9].Name == "sway"));
-        s_meshHasSway = mesh?.GetParameters().Length == 10;
+            && ps[8].Name == "worn" && ps[8].ParameterType == typeof(bool) && (ps.Length == 9 || ps[9].Name == "sway"));   // whatever follows (2026-12-26)
+        s_meshHasSway = mesh?.GetParameters().Length >= 10;
         if (mesh is null) lines.Add("MISSING CharacterContent.Mesh(path, boneCount, ..., worn)");
-        else Patch(cc, "Mesh", [.. mesh.GetParameters().Select(p => p.ParameterType)], prefix: nameof(MeshPrefix));
+        else Patch(cc, "Mesh", [.. mesh.GetParameters().Select(p => p.ParameterType)], prefix: nameof(MeshPrefix), finalizer: nameof(MeshFinalizer));
         // R2 on the fitted path (2026-12-06): FittedMesh(string path, int? boneCount, float lodScale, LimbHide? limbs, bool close, bool worn,
         // GearSway.Bake? sway, ArmourClipFix.Spec fit), the same on Meitou 0.24.0 .. 0.27.0 (found by its names: two of the types are private).
         // Older Meitou has no armour clipping fix: nothing to patch. By 0.40 it had grown to 10 (MeshEdits fit, shadowLevels, partMap), the
         // first 8 in the same places: asking for exactly 8 left the fitted path unpatched there until 0.6.23.
-        var fitted = FindFitted(cc);
+        var fitted = GameAccess.Gone("FittedMesh") ? null : FindFitted(cc);
         FittedPatched = fitted is not null;
-        if (fitted is not null) Patch(cc, "FittedMesh", [.. fitted.GetParameters().Select(p => p.ParameterType)], prefix: nameof(FittedPrefix));
+        if (fitted is not null) Patch(cc, "FittedMesh", [.. fitted.GetParameters().Select(p => p.ParameterType)], prefix: nameof(FittedPrefix), finalizer: nameof(MeshFinalizer));
         // Hair fitted under a hat (after Meitou 0.47.1, #3545): HatHair. Older Meitou: nothing to patch.
         HatHair.Resolve(cc);
         if (HatHair.Ready)
@@ -117,26 +140,44 @@ public static class RigPatches
             P(HatHair.HairReady!, null, nameof(HairReadyPostfix));
         }
         else if (HatHair.Missing.Length > 0) lines.Add("absent " + HatHair.Missing + ": hair fitted under hats keeps Meitou's own mesh");
+        // LEAF's copies on a worker before the look is built (PrepareAhead)
+        PrepareAhead.Resolve(cc);
+        if (PrepareAhead.Fetched is { } fetched && PrepareAhead.Ready)
+        {
+            KeepHookable.Callees(fetched);
+            try
+            {
+                h.Patch(fetched, postfix: new HarmonyMethod(AccessTools.Method(typeof(PrepareAhead), nameof(PrepareAhead.FetchedPostfix))));
+                group.Add(fetched);
+                lines.Add($"patched {cc.Name}.Fetched postfix (LEAF's mesh copies are prepared on a worker)");
+            }
+            catch (Exception e) { PrepareAhead.Ready = false; lines.Add($"absent prepare ahead (Fetched found, not patched: {(e.InnerException ?? e).Message})"); }
+        }
+        else lines.Add($"absent prepare ahead ({(PrepareAhead.Missing.Length > 0 ? PrepareAhead.Missing : "switched off")}): LEAF's mesh copies are made while a look is built");
         // R7 (0.5.3, Meitou 0.22's gear sway): Build calls HangSways(asset, rig) and AddSwayColliders(asset, rig) after AddItemParts, and with a
         // non-skinned sway point (a weapon at the hip or back) they pose the rig with asset.Shape, whose BoneSize is the body's 30 entries while the
         // extended rig has the cloth handles too: IndexOutOfRange in Build (docs/rig-patch.md, bench 2026-11-18). Pad the shape before each.
         // Not there on 0.20.1 / 0.21.0: nothing to patch.
-        SwayTargets = 0;
         foreach (var name in new[] { "HangSways", "AddSwayColliders" })
         {
             var sway = AccessTools.GetDeclaredMethods(cc).FirstOrDefault(m => m.Name == name && m.GetParameters() is { Length: 2 } ps
                 && ps[0].Name == "asset" && ps[1].Name == "rig" && ps[1].ParameterType == typeof(SkeletonRig));
             if (sway is null) { lines.Add($"absent {cc.Name}.{name} (Meitou before 0.22: no gear sway, nothing to pad)"); continue; }
             KeepHookable.Callees(sway);
+            group.Add(sway);
             h.Patch(sway, M(nameof(SwayPrefix)));
             SwayTargets++;
             lines.Add($"patched {cc.Name}.{name}({string.Join(", ", sway.GetParameters().Select(p => p.ParameterType.Name))}) prefix (R7)");
         }
-        if (live is null) lines.Add("MISSING CharacterRenderer+Live");
-        else
-        {
-            Patch(cr, "Repose", [live.MakeByRefType(), GameAccess.CharState], prefix: nameof(ReposePrefix), postfix: nameof(ReposePostfix));   // R4 + R6
-            Patch(cr, "PosePortrait", [live.MakeByRefType()], prefix: nameof(PortraitPrefix));   // R5 (an "in" parameter is a by-ref type)
+        var gone = lines.Skip(rigLines).Where(l => l.StartsWith("MISSING ", StringComparison.Ordinal)).Select(l => l[8..]).ToList();
+        RigsOn = gone.Count == 0;
+        if (!RigsOn)
+        {   // all of the look building or none of it
+            foreach (var m in group) h.Unpatch(m, HarmonyPatchType.All, h.Id);
+            RigsOff = string.Join(", ", gone);
+            FittedPatched = false; SwayTargets = 0; HatHair.Ready = false; PrepareAhead.Ready = false;
+            lines.RemoveRange(rigLines, lines.Count - rigLines);
+            lines.Add($"absent {RigsOff}: this Meitou builds its characters in a way this LEAF does not know, so cloth, capes, hair and beads keep Meitou's own drawing; body springs, body chains, ropes and flags run");
         }
         lines.Add(KeepHookable.Summary);
         return lines;
@@ -151,7 +192,7 @@ public static class RigPatches
         t_buildStart = LeafTime.Start();
         try
         {
-            var messages = (List<string>?)GameAccess.ContentMessages.GetValue(__instance);
+            var messages = (List<string>?)GameAccess.ContentMessages?.GetValue(__instance);
             t_ctx = new BuildContext { Look = c, MessagesBefore = messages?.Count ?? 0, WaitForHair = __args.Length > 1 && __args[1] is true };
             Interlocked.Increment(ref s_builds);
         }
@@ -199,7 +240,7 @@ public static class RigPatches
                 ext.Rig.BoneCount, ctx.Reduced, ext.Nb));
             if (ctx.SwayOff + ctx.SwayKept > 0)
                 Leaf.LogRule("R2 sway", $"R2 sway: Meitou's gear sway bake taken off {ctx.SwayOff} LEAF mesh(es), {ctx.SwayKept} swayed pack(s) kept at {ext.Rig.BoneCount} bones");
-            var messages = (List<string>?)GameAccess.ContentMessages.GetValue(__instance);
+            var messages = (List<string>?)GameAccess.ContentMessages?.GetValue(__instance);
             foreach (var stem in ext.Segments.Select(sg => Path.GetFileName(sg.RigMeshPath)).Concat(ext.Beads.Select(b => Path.GetFileName(b.RigMeshPath))))
             {
                 string? dropped = null;
@@ -217,6 +258,7 @@ public static class RigPatches
     static Exception? BuildFinalizer(Exception? __exception)
     {
         if (t_buildStart != 0) { LeafTime.Add(LeafTime.Part.Build, t_buildStart); t_buildStart = 0; }
+        if (t_ctx is { } done) PrepareAhead.Built(done.Look);
         t_ctx = null;
         return __exception;
     }
@@ -341,7 +383,8 @@ public static class RigPatches
                 if (choice.Kind == ClothKind.Pack) AskBeads();
                 if (choice.Kind == ClothKind.Cape)
                 {   // a leaf.json hand rig: a manual segment (HandRig), budgeted like the garments; refused -> the auto-rig stands in (logged)
-                    if (choice.RigMesh is { } rm && rigs.FindMesh(rm) is { } rmPath && HandRig.Spec(Path.GetFileName(wornPath), rmPath, bodyRig, skelName, out string hwhy) is { } hs)
+                    string hwhy = choice.RigMesh is null ? "the rule has no rig_mesh" : $"rig mesh '{choice.RigMesh}' was not found in any loaded mod";
+                    if (choice.RigMesh is { } rm && rigs.FindMesh(rm) is { } rmPath && HandRig.Spec(Path.GetFileName(wornPath), rmPath, bodyRig, skelName, out hwhy) is { } hs)
                     {
                         if (used + hs.Bones.Length > Leaf.MaxBones)
                         {
@@ -353,7 +396,7 @@ public static class RigPatches
                         beadSpecs.Add(hs); names.Add(hs.WornName); budget.Add($"{hs.WornName} (hand rig) {hs.Bones.Length}");
                         continue;
                     }
-                    Leaf.LogRule("hand rig refused", Strings.Format("log.rig_skip", Path.GetFileName(wornPath), "hand rig: " + (choice.RigMesh is null ? "no rig_mesh" : "not loaded") + "; the auto-rig stands in"));
+                    Leaf.LogRule("hand rig refused " + Path.GetFileName(wornPath), Strings.Format("log.rig_skip", Path.GetFileName(wornPath), "hand rig: " + hwhy + "; the auto-rig stands in"));
                 }
                 if (choice.Kind == ClothKind.Head && !RigStore.HeadKindReady)
                 {   // the gate is ready; the tail rig needs leafcore's rig kind head (WP-0, LEAF c98059c): until then the item stays Kenshi's
@@ -400,7 +443,7 @@ public static class RigPatches
             Leaf.LogRule("R1", Strings.Format("log.r1", ctx.WornName, skelName, ext.Nb, ext.Nc, ext.Rig.BoneCount));
         }
         catch (Exception e) { Leaf.Exception("BodyRig postfix", e); }
-        finally { LeafTime.Add(LeafTime.Part.Rig, rigT0); }
+        finally { if (!PrepareAhead.OnWorker) LeafTime.Add(LeafTime.Part.Rig, rigT0); }
     }
 
     // ---------------------------------------------------------------- R2: worn mesh -> rig mesh (and no second copy of the others)
@@ -409,6 +452,31 @@ public static class RigPatches
 
     // Every argument goes through __args (read and written): Harmony copies __args back after the prefix, so mixing it with ref parameters
     // could put an old value back.
+    [ThreadStatic] static long t_copyStart;   // a swapped mesh is being fetched (Build): over 1 ms = made here, not by a worker
+
+    static Exception? MeshFinalizer(Exception? __exception)
+    {
+        if (t_copyStart == 0) return __exception;
+        long d = System.Diagnostics.Stopwatch.GetTimestamp() - t_copyStart;
+        t_copyStart = 0;
+        if (d * 1000 > System.Diagnostics.Stopwatch.Frequency) { Interlocked.Increment(ref PrepareAhead.Late); Interlocked.Add(ref PrepareAhead.LateTicks, d); }
+        return __exception;
+    }
+
+    // ---- PrepareAhead's worker: a context of its own (t_ctx is per thread), the same choice and the same swap as in Build
+    internal static BuildContext OpenWorker(CharacterAppearance c) => t_ctx = new BuildContext { Look = c };
+    internal static void CloseWorker() => t_ctx = null;
+    /// <summary>The look's parts and the stand-ins BeadPatches adds in AddItemParts (their mesh is the segment's worn name).</summary>
+    internal static IEnumerable<CharacterPart> WorkerParts(CharacterAppearance c, BuildContext ctx) => c.Parts;
+    /// <summary>True: a[0] / a[1] now name LEAF's copy, as Build will ask for it.</summary>
+    internal static bool SwapOnWorker(object?[] a, int wornAt, int swayAt, string via)
+    {
+        string? before = a[0] as string;
+        Swap(a, wornAt, swayAt, via);
+        // or a pack Meitou bakes to swing: its own file, but at the extended count, which Meitou's worker did not make
+        return !string.Equals(before, a[0] as string, StringComparison.Ordinal) || a[swayAt] is not null;
+    }
+
     static void MeshPrefix(object?[] __args) => Swap(__args, 8, s_meshHasSway ? 9 : -1, "Mesh");
 
     /// <summary>R2 on Meitou's fitted path (2026-12-06): with the armour clipping fix on (Meitou's Fixes page, on by default since 2026-11-30)
@@ -506,12 +574,14 @@ public static class RigPatches
             if (worn && ctx.GluteByWorn is { Count: > 0 } gbw && gbw.TryGetValue(Path.GetFileName(path), out var gpath))
             {   // a garment over the glutes: its glute copy, at the full count (its weights reach the glute bones)
                 __args[0] = gpath;
+                __args[1] = (int?)(ext.Nb + (ext.Extras?.Count ?? 0));   // the bones it can name: one mesh for every skeleton size
                 Leaf.LogRule("R2 glute garment " + Path.GetFileName(path), $"LEAF R2 glute garment: '{Path.GetFileName(path)}' -> {Path.GetFileName(gpath)}");
                 return;
             }
             if (ext.Extras is { } bx && string.Equals(Path.GetFileName(path), bx.BodyMesh, StringComparison.OrdinalIgnoreCase))
             {   // the body copy with LEAF's extra bones, at the full count
                 __args[0] = bx.RigMeshPath;
+                __args[1] = (int?)(ext.Nb + bx.Count);
                 ctx.Swaps++;
                 Interlocked.Increment(ref BodyExtras.Swaps);
                 Leaf.LogRule("R2 body swap " + bx.BodyMesh, $"LEAF R2 body swap: '{bx.BodyMesh}' -> {Path.GetFileName(bx.RigMeshPath)} ({bx.Summary})");
@@ -520,13 +590,15 @@ public static class RigPatches
             }
             if (worn && ctx.ByWorn.TryGetValue(Path.GetFileName(path), out var sg))
             {
-                __args[0] = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), at the full count (F-a)
+                __args[0] = sg.RigMeshPath;   // keyed under the rig mesh's own path (a shifted copy for a second garment), up to its own last bone (F-a)
+                __args[1] = (int?)(sg.Base + sg.Cloth.Nc);
                 ctx.Swaps++;
                 if (sway) { __args[swayAt] = null; ctx.SwayOff++; }   // LEAF moves this mesh: Meitou's gear sway must not swing it too
             }
             else if (worn && ctx.BeadByWorn.TryGetValue(Path.GetFileName(path), out var bsg))
             {
                 __args[0] = bsg.RigMeshPath;   // WP-F's strand mesh (shifted when it sits after the garments)
+                __args[1] = (int?)(bsg.Base + bsg.Count);
                 ctx.Swaps++;
                 if (sway) { __args[swayAt] = null; ctx.SwayOff++; }
             }
@@ -541,6 +613,7 @@ public static class RigPatches
         catch (Exception e) { Leaf.Exception(via + " prefix", e); }
         finally
         {
+            if (!PrepareAhead.OnWorker && !string.Equals(__args[0] as string, before, StringComparison.Ordinal)) t_copyStart = System.Diagnostics.Stopwatch.GetTimestamp();
             if (via == "FittedMesh" && __args[0] is string now && before is not null && !string.Equals(now, before, StringComparison.Ordinal))
                 Leaf.LogRule("R2 fitted " + Path.GetFileName(before), $"LEAF R2 on Meitou's armour-fit path: '{Path.GetFileName(before)}' -> {Path.GetFileName(now)} (Meitou's clipping fit kept)");
         }

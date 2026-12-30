@@ -485,11 +485,13 @@ public static class States
     /// has not been evaluated (no LEAF wearer, no world), so wind stays as before.</summary>
     /// <summary>The character's id number ((slot &lt;&lt; 32) | generation) once a frame prepared its slot; long.MinValue before (2026-11-29, WasdLink).</summary>
     public static long IdNumOf(object charState) => s_slots.TryGetValue(charState, out var s) ? s.IdNum : long.MinValue;
+    /// <summary>Whether this wearer is within the simulated-wearers limit and near enough (its LOD tier; 2026-12-28, FreeHang).</summary>
+    public static bool Simulated(object charState) => !s_slots.TryGetValue(charState, out var s) || LodRules.Simulated(s.Tier);
     public static bool WorldWind(object charState) => s_slots.TryGetValue(charState, out var s) && s.EvalOk ? s.EvalOut.WorldWind : true;
     /// <summary>Whether this character is genuinely ragdolled in the simulation snapshot; falls back to <c>StatePosedRagdoll</c> only when no
     /// snapshot facts exist (Meitou 0.33+ stores any <c>IPoseModifier.ResolveBonePose</c> output in <c>PosedRagdoll</c>, even on standing characters).</summary>
     public static bool IsRagdoll(object charState) =>
-        s_slots.TryGetValue(charState, out var s) && s.Facts is { } f ? f.Ragdoll : GameAccess.StatePosedRagdoll(charState) is not null;
+        s_slots.TryGetValue(charState, out var s) && s.Facts is { } f ? f.Ragdoll : GameAccess.StatePosedRagdoll?.Invoke(charState) is not null;
 
     /// <summary>Offline check only: an indoors answer in place of the renderer's.</summary>
     public static Func<object, bool>? IndoorsForCheck;

@@ -19,7 +19,11 @@ using PZA.LEAF.Meitou.Native;
 
 namespace PZA.LEAF.Meitou.Cloth;
 
-public sealed record LookCaps(LeafBoneCap[] Caps, string Summary);
+public sealed record LookCaps(LeafBoneCap[] Caps, string Summary)
+{
+    /// <summary>What is worn under a hand-made back cape (BackFit); only capes take these.</summary>
+    public LeafBoneCap[] Clothes { get; init; } = [];
+}
 
 public static class LookColliders
 {
@@ -67,11 +71,22 @@ public static class LookColliders
             caps.Add(w.Cap);
             notes.Add($"weapon {part.Record.Name} .{part.Field} at {pt} on {Bone(body, ap.Bone)}: length {w.Len.ToString("0.#", inv)}, r {w.Cap.R.ToString("0.##", inv)}");
         }
-        var lc = new LookCaps([.. caps], notes.Count == 0 ? "none" : string.Join("; ", notes));
+        var lc = new LookCaps([.. caps], notes.Count == 0 ? "none" : string.Join("; ", notes)) { Clothes = ClothesUnder(look, rigs, ext) };
         s_byAsset.AddOrUpdate(asset, lc);
         Interlocked.Increment(ref Looks);
         Leaf.LogRule("look colliders", Strings.Format("log.look_caps", ext.Segments.Length > 0 ? string.Join(" + ", ext.Segments.Select(s => s.Cloth.WornName)) : "-",
             caps.Count(c => c.Kind == LeafCore.BoneCapPack), caps.Count(c => c.Kind == LeafCore.BoneCapWeapon), lc.Summary));
+    }
+
+    /// <summary>The clothes under a hand-made cape, as shapes for it to lie over (BackFit); none without such a cape.</summary>
+    public static LeafBoneCap[] ClothesUnder(CharacterAppearance look, CharacterRigs rigs, ExtRig ext)
+    {
+        var capes = ext.Beads.Where(b => b.Spec.Kind == HandRig.Kind).Select(b => b.Spec.WornName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (capes.Count == 0 || !BackFit.On) return [];
+        var caps = BackFit.Of(look.Parts.Where(p => p.Mode == AttachMode.SharedSkeleton && !(p.Slot is { } slot && ClothDecide.IgnoredSlot(slot)) && !ClothDecide.IsPack(p) && !capes.Contains(Path.GetFileName(p.Mesh)))
+            .Select(p => rigs.FindMesh(p.Mesh)).OfType<string>(), ext.Body, out string fit);
+        Leaf.LogRule("clothes under a cape", $"LEAF cape {string.Join(" + ", capes)}: {caps.Length} shape(s) of the clothes under it ({fit})");
+        return caps;
     }
 
     /// <summary>Repose postfix: the look's capsules (filtered by the two switches) on every garment driver that does not have this set yet.</summary>

@@ -111,53 +111,26 @@ public static class RopeGame
         return lines;
     }
 
-    // ================================================================ draw binding (ModContext.Meshes, by reflection)
+    // ================================================================ draw binding (ModContext.Meshes public API)
     static string s_ropeMesh = "", s_chainMesh = "";
     static Action<string, string, Matrix4x4[], int, Vector3>? s_draw;
 
     /// <summary>
-    /// Finds ModContext.Meshes (Meitou 0.25.0+) and its Draw(string, IReadOnlyList&lt;ModMesh&gt;, Vector3?), plus AddFrame (so Meitou hands its
-    /// moving meshes a host); compiles one call: (key, mesh file, transforms, count, tint) -> Meshes.Draw(key, [ModMesh(file, t)...], tint).
+    /// Binds directly to <see cref="global::Meitou.Modding.ModContext.Meshes"/> and registers a frame callback via
+    /// <see cref="global::Meitou.Modding.ModContext.AddFrame"/> so Meitou attaches its moving-mesh host.
     /// </summary>
     static bool BindDraw(object context, out string why)
     {
         why = "";
-        var ct = context.GetType();
-        var meshesProp = ct.GetProperty("Meshes", BindingFlags.Public | BindingFlags.Instance);
-        if (meshesProp is null) { why = "this Meitou has no ModContext.Meshes (moving meshes came in 0.25.0)"; return false; }
-        var meshes = meshesProp.GetValue(context);
-        var modMesh = ct.Assembly.GetType("Meitou.Modding.ModMesh");
-        if (meshes is null || modMesh is null) { why = "ModContext.Meshes or ModMesh not found"; return false; }
-        var ctor = modMesh.GetConstructor([typeof(string), typeof(Matrix4x4)]);
-        var listT = typeof(List<>).MakeGenericType(modMesh);
-        var roT = typeof(IReadOnlyList<>).MakeGenericType(modMesh);
-        var draw = meshes.GetType().GetMethod("Draw", [typeof(string), roT, typeof(Vector3?)]);
-        if (ctor is null || draw is null) { why = "ModMeshes.Draw(string, IReadOnlyList<ModMesh>, Vector3?) not found"; return false; }
-        var addFrame = ct.GetMethods().FirstOrDefault(m => m.Name == "AddFrame" && m.GetParameters().Length == 1);
-        if (addFrame is null) { why = "ModContext.AddFrame not found"; return false; }
-
-        // (key, file, transforms, count, tint) => { var l = new List<ModMesh>(count); for (i < count) l.Add(new ModMesh(file, t[i])); meshes.Draw(key, l, tint); }
-        var key = Expression.Parameter(typeof(string), "key"); var file = Expression.Parameter(typeof(string), "file");
-        var ts = Expression.Parameter(typeof(Matrix4x4[]), "ts"); var count = Expression.Parameter(typeof(int), "count");
-        var tint = Expression.Parameter(typeof(Vector3), "tint");
-        var list = Expression.Variable(listT, "l"); var i = Expression.Variable(typeof(int), "i");
-        var brk = Expression.Label("done");
-        var body = Expression.Block([list, i],
-            Expression.Assign(list, Expression.New(listT.GetConstructor([typeof(int)])!, count)),
-            Expression.Assign(i, Expression.Constant(0)),
-            Expression.Loop(Expression.IfThenElse(Expression.LessThan(i, count),
-                Expression.Block(
-                    Expression.Call(list, listT.GetMethod("Add")!, Expression.New(ctor, file, Expression.ArrayIndex(ts, i))),
-                    Expression.PostIncrementAssign(i)),
-                Expression.Break(brk)), brk),
-            Expression.Call(Expression.Constant(meshes, meshes.GetType()), draw, key, Expression.Convert(list, roT), Expression.Convert(tint, typeof(Vector3?))));
-        s_draw = Expression.Lambda<Action<string, string, Matrix4x4[], int, Vector3>>(body, key, file, ts, count, tint).Compile();
-
-        // a frame callback: Meitou sets its moving meshes' host only for mods that take frames
-        var frameT = addFrame.GetParameters()[0].ParameterType;   // Action<ModFrame>
-        var arg = Expression.Parameter(frameT.GetGenericArguments()[0], "f");
-        var cb = Expression.Lambda(frameT, Expression.Call(typeof(RopeGame).GetMethod(nameof(OnModFrame), BindingFlags.NonPublic | BindingFlags.Static)!), arg).Compile();
-        addFrame.Invoke(context, [cb]);
+        if (context is not global::Meitou.Modding.ModContext ctx) { why = "context is not ModContext"; return false; }
+        var meshes = ctx.Meshes;
+        s_draw = (key, file, ts, count, tint) =>
+        {
+            var list = new List<global::Meitou.Modding.ModMesh>(count);
+            for (int i = 0; i < count; i++) list.Add(new global::Meitou.Modding.ModMesh(file, ts[i]));
+            meshes.Draw(key, list, tint);
+        };
+        ctx.AddFrame(_ => OnModFrame());
         return true;
     }
 

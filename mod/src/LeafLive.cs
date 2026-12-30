@@ -150,6 +150,8 @@ public static unsafe class LeafLive
             }
             Lod.SetCap(s.UncapSimulated, s.MaxSimulatedChars);
             SpeedCut.Set(s.PhysicsWhenSpedUp);
+            float folds = Cloth.CapeChar.FoldsOf(s.HeroFolds);
+            if (Cloth.CapeChar.Folds != folds) { Cloth.CapeChar.Folds = folds; Leaf.Log("LEAF hero folds: " + s.HeroFolds + " (" + why + ")"); }
             int solver = Cloth.CapeChar.SolverOf(s.CapeSolver);
             if (Cloth.CapeChar.Solver != solver)
             {

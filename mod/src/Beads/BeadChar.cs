@@ -32,7 +32,19 @@ public sealed unsafe class BeadChar : IDisposable
     public bool Counted => Volatile.Read(ref _counted) == 1;
     public bool Gone => Volatile.Read(ref _counted) == 0;
     static readonly object s_reg = new();
-    static readonly List<BeadChar> s_all = new();   // the ones holding a place (a full table picks from these; never locks a wearer's table)
+    static readonly List<WeakReference<BeadChar>> s_all = new();   // weak refs so despawned/reloaded wearers can GC and release BeadsHandle
+
+    static void PruneDeadLocked()
+    {
+        for (int i = s_all.Count - 1; i >= 0; i--)
+            if (!s_all[i].TryGetTarget(out var b) || b.Gone) s_all.RemoveAt(i);
+    }
+
+    static void RemoveAllLocked(BeadChar target)
+    {
+        for (int i = s_all.Count - 1; i >= 0; i--)
+            if (!s_all[i].TryGetTarget(out var b) || ReferenceEquals(b, target) || b.Gone) s_all.RemoveAt(i);
+    }
 
     public readonly BeadInfo Info;
     public readonly object Asset;
@@ -65,14 +77,14 @@ public sealed unsafe class BeadChar : IDisposable
         if (h == 0) throw new InvalidOperationException("leaf_beads_create: " + LeafCore.LastError());
         _h = new BeadsHandle(h);
         Interlocked.Increment(ref Live);
-        lock (s_reg) s_all.Add(this);
+        lock (s_reg) { PruneDeadLocked(); s_all.Add(new WeakReference<BeadChar>(this)); }
     }
     ~BeadChar() { if (Interlocked.Exchange(ref _counted, 0) == 1) Interlocked.Decrement(ref Live); }
     /// <summary>Frees the strand now and its place (2026-12-06: Live went down only in the finalizer, so after 64 looks every new strand was
     /// refused).</summary>
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _counted, 0) == 1) { Interlocked.Decrement(ref Live); lock (s_reg) s_all.Remove(this); }
+        if (Interlocked.Exchange(ref _counted, 0) == 1) { Interlocked.Decrement(ref Live); lock (s_reg) RemoveAllLocked(this); }
         _h.Dispose();
     }
 
@@ -97,8 +109,17 @@ public sealed unsafe class BeadChar : IDisposable
                 BeadChar? victim = null;
                 lock (s_reg)
                 {
-                    int v = GluteChar.PickVictim(s_all.Select(b => b.DrawnMs).ToArray(), GluteChar.Now(), GluteChar.IdleMs);
-                    if (v >= 0) victim = s_all[v];
+                    PruneDeadLocked();
+                    var live = new List<BeadChar>(s_all.Count);
+                    for (int i = 0; i < s_all.Count; i++)
+                        if (s_all[i].TryGetTarget(out var b) && !b.Gone) live.Add(b);
+                    if (live.Count > 0)
+                    {
+                        var times = new long[live.Count];
+                        for (int i = 0; i < live.Count; i++) times[i] = live[i].DrawnMs;
+                        int v = GluteChar.PickVictim(times, GluteChar.Now(), GluteChar.IdleMs);
+                        if (v >= 0) victim = live[v];
+                    }
                 }
                 if (victim is not null) { victim.Off = true; victim.Dispose(); Interlocked.Increment(ref Evicted); }
             }

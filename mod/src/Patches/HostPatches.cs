@@ -19,22 +19,31 @@ public static class HostPatches
     public static List<string> Apply(Harmony h)
     {
         var lines = new List<string>();
+        // the last target is one LEAF can do without: say what is lost, stay on
+        void Optional(string lost) { if (lines.Count > 0 && lines[^1].StartsWith("MISSING ", StringComparison.Ordinal)) lines[^1] = "absent " + lines[^1][8..] + ": " + lost; }
         void Patch(Type t, string method, string? prefix, string? postfix)
         {
             // GameHost's own fills up to Meitou 0.26.3-nightly.20261205; the nightly .2 moved them to the character feed (host.Characters)
-            var target = t == GameAccess.GameHost && method.StartsWith("Fill", StringComparison.Ordinal) ? GameAccess.FindFill(method) : AccessTools.Method(t, method);
+            var target = GameAccess.Gone(method) ? null : t == GameAccess.GameHost && method.StartsWith("Fill", StringComparison.Ordinal) ? GameAccess.FindFill(method) : AccessTools.Method(t, method);
             if (target is null) { lines.Add($"MISSING {t.Name}.{method}"); return; }
             h.Patch(target, prefix is null ? null : new HarmonyMethod(AccessTools.Method(typeof(HostPatches), prefix)),
                 postfix is null ? null : new HarmonyMethod(AccessTools.Method(typeof(HostPatches), postfix)));
             lines.Add($"patched {t.Name}.{method}{(prefix is null ? "" : " prefix")}{(postfix is null ? "" : " postfix")}");
         }
+        // the cloth clock needs the fill this platform draws with: Metal's on macOS, the other one everywhere else
+        bool metal = OperatingSystem.IsMacOS();
         Patch(GameAccess.GameHost, "FillDrawList", nameof(FillPrefix), null);
+        if (metal) Optional("the other platforms' fill");
         Patch(GameAccess.GameHost, "FillWorldDrawList", nameof(FillPrefix), null);   // the Metal loop's fill
-        Patch(GameAccess.DevConsoleHost, "RegisterConsoleCommands", null, nameof(RegisterPostfix));
+        if (!metal) Optional("the Mac's fill, not used here");
+        if (GameAccess.HostDevConsoleHost is null || GameAccess.ConsoleHostConsole is null || GameAccess.ConsoleHostRegistered is null) lines.Add("absent the developer console: no leaf-dump / leaf commands");
+        else Patch(GameAccess.DevConsoleHost, "RegisterConsoleCommands", null, nameof(RegisterPostfix));
+        Optional("no leaf-dump / leaf commands until the console opens");
         // The title screen swaps the renderer's source to its own fill (TitleScreen.FillTitleCharacters: the last save's lead and the road fight),
         // so the fills above never run there and the cloth's clock stood still: the title's poncho was rigged but never moved (user, 2026-11-17).
         if (AccessTools.TypeByName("Meitou.Game.Title.TitleScreen") is { } title) Patch(title, "FillTitleCharacters", nameof(TitleFillPrefix), null);
-        else lines.Add("MISSING TitleScreen (the title's cloth stays still)");
+        else lines.Add("MISSING TitleScreen");
+        Optional("the title screen's cloth stays still");
         return lines;
     }
 
@@ -128,7 +137,7 @@ public static class HostPatches
                 States.HostTick(__instance, session);   // WP-B: the state rules' once-a-frame host work
                 Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
             }
-            if (!s_registered && GameAccess.HostDevConsoleHost(__instance) is { } dch && GameAccess.ConsoleHostRegistered(dch)) Register(dch);
+            if (!s_registered && GameAccess.HostDevConsoleHost?.Invoke(__instance) is { } dch && GameAccess.ConsoleHostRegistered?.Invoke(dch) == true) Register(dch);
             if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
@@ -147,7 +156,7 @@ public static class HostPatches
         lock (s_registerLock)
         {
             if (s_registered) return;
-            if (GameAccess.ConsoleHostConsole(devConsoleHost) is not DevConsole con) return;
+            if (GameAccess.ConsoleHostConsole?.Invoke(devConsoleHost) is not DevConsole con) return;
             con.Register(new ConsoleCommand(LeafDump.Name, LeafDump.Usage, LeafDump.Help, (args, c) => LeafDump.Run(args, c)));
             con.Register(new ConsoleCommand(LeafConsole.Name, LeafConsole.Usage, LeafConsole.Help, (args, c) => { foreach (var line in LeafConsole.Run(args).Split('\n')) c.Print(line); }));   // help / status (multiplayer admin pass)
             s_registered = true;

@@ -439,6 +439,8 @@ public static unsafe class Lod
             PlayersOnly ? "players only (the plugin's rule)" : "every wearer", Uncapped ? "UNCAPPED" : On ? "on" : "OFF (LEAF.ini Lod=0)", Native ? "leafcore" : "C# mirror",
             StopMotion ? "stop-motion " + StopMotionFps.ToString("0", inv) + "/s (" + StopMotionHolds.ToString(inv) + " held frames)"
                        : RateSkip || RateSkipPage ? "stepped with distance (30 / 15 Hz frame skipping" + (RateSkip ? ", LEAF.ini LodRateSkip=1)" : ")") : "smooth, every drawn frame");
+        if (HeldCarry.Frames > 0) line += "; held cloth moved with the body: " + HeldCarry.Frames.ToString(inv) + " wearer-frames";
+        if (FreeHang.Hung > 0) line += "; cloth kept moving on fallen wearers: " + FreeHang.Hung.ToString(inv) + " wearer-frames, " + FreeHang.Slept.ToString(inv) + " came to rest";
         s_minSum = 0; s_minN = 0; s_minPeak = 0;
         return line;
     }

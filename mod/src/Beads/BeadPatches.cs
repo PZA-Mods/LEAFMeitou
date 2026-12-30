@@ -34,14 +34,17 @@ public static class BeadPatches
         lines.Add("beads: " + BeadConfig.Source + $"; PrayerBeads {(BeadConfig.Prayer ? 1 : 0)}");
 
         try { StateAttach = AccessTools.FieldRefAccess<Matrix4x4[]>(GameAccess.CharState, "Attach"); }
-        catch (Exception e) { lines.Add("MISSING CharState.Attach (" + e.GetType().Name + "): the Light of Okran stays on the pelvis"); }
+        catch (Exception e) { lines.Add("absent CharState.Attach (" + e.GetType().Name + "): the Light of Okran stays on the pelvis"); }
         try { AssetLamps = AccessTools.FieldRefAccess<List<(int Bone, Matrix4x4 Offset, int AttachIndex, WorldLight Light)>>(GameAccess.CharacterAsset, "Lamps"); }
-        catch (Exception e) { lines.Add("MISSING CharacterAsset.Lamps (" + e.GetType().Name + "): the Light of Okran stays on the pelvis"); }
+        catch (Exception e) { lines.Add("absent CharacterAsset.Lamps (" + e.GetType().Name + "): the Light of Okran stays on the pelvis"); }
         try { s_parts = AccessTools.FieldRefAccess<CharacterAppearance, List<CharacterPart>>("<Parts>k__BackingField"); }
-        catch (Exception e) { lines.Add("MISSING CharacterAppearance.Parts backing field (" + e.GetType().Name + "): no Radiant beads"); }
+        catch (Exception e) { lines.Add("absent CharacterAppearance.Parts backing field (" + e.GetType().Name + "): no Radiant beads"); }
 
-        var add = AccessTools.Method(GameAccess.CharacterContent, "AddItemParts");
-        if (add is null || s_parts is null) lines.Add("MISSING CharacterContent.AddItemParts: no Radiant beads (the Prayer Beads still work)");
+        RigPatches.BeadProvider = null;
+        if (!RigPatches.RigsOn) { lines.Add("absent beads and weapon sashes: they need LEAF's rigs"); return lines; }
+        var add = GameAccess.Gone("AddItemParts") ? null : AccessTools.Method(GameAccess.CharacterContent, "AddItemParts");
+        bool standIns = add is not null && s_parts is not null;   // the Radiant and the sashes are drawn as parts added here: without it, no bones for them either
+        if (add is null || s_parts is null) lines.Add("absent CharacterContent.AddItemParts: no Radiant beads and no weapon sashes (the Prayer Beads still work)");
         else
         {
             KeepHookable.Callees(add);
@@ -52,6 +55,7 @@ public static class BeadPatches
         RigPatches.BeadProvider = (look, rigs, body, skel) =>
         {   // the beads, then the weapon sashes (WeaponSash, 2026-11-30): both are manual segments of the extended rig
             var beads = BeadSpecs.For(look, rigs, body, skel);
+            if (!standIns) return [.. beads.Where(b => b.Tag is not BeadInfo { Kind: BeadKind.Radiant })];
             IReadOnlyList<BeadSpec> sashes;
             try { sashes = WeaponSash.For(look, rigs, body, skel); }
             catch (Exception e) { Leaf.Exception("weapon sash provider", e); sashes = []; }

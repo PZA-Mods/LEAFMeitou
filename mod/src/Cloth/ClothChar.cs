@@ -346,6 +346,16 @@ public sealed unsafe class ClothChar
     {
         if (!_haveOut || (bones.Length != _total && bones.Length != _total * 2)) return;
         WriteOut(bones, null, false);
+        _carry ??= HeldCarry.Of(Ext, _base, _nc);
+        _written ??= h => HeldOut(h - _base);
+        if (_carry.Apply(bones, _lastBody, _written)) Carried++;   // the held cloth goes along with the body
+    }
+    HeldCarry? _carry; Func<int, Matrix4x4>? _written;
+    public int Carried;
+    Matrix4x4 HeldOut(int k)
+    {
+        int o = (_nb + k) * 12;
+        return new(_out[o], _out[o + 4], _out[o + 8], 0, _out[o + 1], _out[o + 5], _out[o + 9], 0, _out[o + 2], _out[o + 6], _out[o + 10], 0, _out[o + 3], _out[o + 7], _out[o + 11], 1);
     }
 
     /// <summary>The cloth bones' skin matrices into the palette (Ogre rows -> Numerics); on a first pose / snap into Previous too.</summary>

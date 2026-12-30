@@ -16,6 +16,8 @@ public static partial class Strings
         t.Add("log.decide", "LEAF cloth choice: {0} ({1}, slot {2}): {3} - {4}; loose {5}");
         t.Add("log.budget", "LEAF bone budget: body {0} + {1} = {2} / {3}");
         t.Add("log.budget_over", "LEAF bone budget: {0} needs {1} cloth bones, {2} of {3} are used: it stays still (Kenshi's mesh)");
+        t.Add("log.kenshi", "LEAF Kenshi folder: {0} ({1})");
+        t.Add("log.kenshi_missing", "LEAF Kenshi folder NOT FOUND ({0}): other mods' leaf.json files are not read");
         t.Add("log.leafjson", "LEAF leaf.json {0}: {1} rule(s), {2} with a rig_mesh");
         t.Add("log.leafjson_chains_bad", "LEAF leaf.json {0}: a \"chains\" rule dropped: {1}");
         t.Add("log.leafjson_bad", "LEAF leaf.json {0}: unreadable ({1}) - no rules from it");

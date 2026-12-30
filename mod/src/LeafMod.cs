@@ -123,7 +123,7 @@ public sealed class LeafMod : IMod
                 return false;
             }
             foreach (var l in lines) log(Strings.Format("log.patch", l));
-            // A half-patched renderer could hit the crash traps (docs/rig-patch.md): all or nothing.
+            // "MISSING" is left only for what everything needs (the pose, the frame's fill): off. The look building's own all-or-nothing is in RigPatches.
             if (lines.FirstOrDefault(l => l.StartsWith("MISSING", StringComparison.Ordinal)) is { } miss)
             {
                 harmony.UnpatchAll(harmony.Id);
@@ -131,6 +131,8 @@ public sealed class LeafMod : IMod
                 return false;
             }
             Leaf.On = true;
+            if (Game.GameAccess.MissingOptional.Count > 0) log("LEAF runs without: " + string.Join("; ", Game.GameAccess.MissingOptional));
+            if (!RigPatches.RigsOn) log("LEAF PARTLY ON: cloth, capes, hair and beads are off on this Meitou (" + RigPatches.RigsOff + "); a LEAF update is needed for them");
             log(Strings.Format("log.p1_on", lines.Count, Garments.List, LeafLive.IniSource));
             return true;
         }

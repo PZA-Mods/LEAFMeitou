@@ -1623,7 +1623,10 @@ struct leaf_cape
     std::vector<caperig::FlightGrid> flight; capestep::FlightDrive fdrive; capestep::FlightSpec fspec; bool anyFlight; int flyMode; float flyMps;
     // ABI 26: Meitou-only XPBD cloth solver (default LEAF_SOLVER_LEGACY = GridCloth)
     int solver; XpbdClothParams xpbdParams; std::vector<XpbdCloth> xcl; std::vector<char> xini; std::vector<float> xlw;
-    leaf_cape() : solver(LEAF_SOLVER_LEGACY), anyFlight(false), flyMode(0), flyMps(0.0f), lastClock(0.0), haveClock(false), gameDt(-1.0f), anySpread(false), body(false), lying(false), steps(0), dead(false), inertia(true), inertiaTime(0.2f), pushBody(0), pushPack(0), pushWeapon(0), lyingSwitches(0), fades(0), resets(0), refused(0), palette(false), raceScale(1.0f) {}
+    float folds;   // ABI 31: hero folds
+    // back sheets only: a front panel lies on the chest, a wing keeps its pose
+    float FoldsOf(size_t g) const { return grids[g].side == caperig::SIDE_BACK && !(g < feel.size() && feel[g].spread) ? folds : 0.0f; }
+    leaf_cape() : folds(0.0f), solver(LEAF_SOLVER_LEGACY), anyFlight(false), flyMode(0), flyMps(0.0f), lastClock(0.0), haveClock(false), gameDt(-1.0f), anySpread(false), body(false), lying(false), steps(0), dead(false), inertia(true), inertiaTime(0.2f), pushBody(0), pushPack(0), pushWeapon(0), lyingSwitches(0), fades(0), resets(0), refused(0), palette(false), raceScale(1.0f) {}
 };
 
 namespace {
@@ -1678,12 +1681,50 @@ bool XpbdEnsure(XpbdCloth& cl, bool& inited, float& lastWpm, const caperig::Desc
     return true;
 }
 
+// 2026-12-26: a cape with a stray cell or two in front of the shoulder line (a tattered edge: the male Ember Mantle has 2 of 48) is still a cape on the
+// back. CapeRig calls it a WRAP at the first such cell, and a wrap gets no side push and has its left edge tied to its right one, like a tube.
+void StrayFront(caperig::Desc& d)
+{
+    if (d.side != caperig::SIDE_WRAP) return;
+    const bool body = d.mode == caperig::MODE_BODY;
+    float ref = 0.0f; for (int c = 0; c < d.cols; ++c) ref += body ? d.bind[d.anchor[c]].p.z : d.rest[c].z;
+    ref /= (float)d.cols;
+    int front = 0, back = 0;
+    for (int i = body ? 0 : d.cols; i < d.n; ++i) { const float f = d.rest[i].z - ref; if (f > 0.25f * d.minLink) ++front; else if (f < -0.25f * d.minLink) ++back; }
+    if (front * 10 <= back) { d.side = caperig::SIDE_BACK; d.wrap = false; }
+}
+
+const float g_xpbdFlutter = 1.0f;   // the push this solver needs to flutter as much as Legacy does
+// The settings the older solver takes for a cape's feel, on this solver's own scale (2026-12-27: until then the window's Cape feels and
+// leaf.json "stiffness" / "max_swing" did nothing on a hand-rigged cape here). Every one is relative to its default (Settings.h), so a cape
+// at the defaults moves exactly as before. rule = the grid's own leaf.json numbers; player = the settings without them.
+void XpbdFeel(XpbdClothParams& p, const capestep::Params& P, const capestep::Params& player, const capestep::GridFeel* rule)
+{
+    static const capestep::Params D;
+    struct S
+    {   // softness of a 0..1 stiffness against its default's: 1 at the default, 0 at 1
+        static float Soft(float s, float d) { s = s > 0.01f ? (s < 1.0f ? s : 1.0f) : 0.01f; return s == d ? 1.0f : (d * (1.0f - s)) / (s * (1.0f - d)); }
+    };
+    p.bendComp *= S::Soft(P.capeBend, D.capeBend);
+    if (P.capeShear < 0.0f) p.shearComp = p.stretchComp;   // -1: as stiff as the weave itself
+    else p.shearComp *= S::Soft(P.capeShear, D.capeShear);
+    if (P.capeDamp != D.capeDamp) p.strainDamp *= P.capeDamp / D.capeDamp;
+    if (player.capeDrag != D.capeDrag) p.globalDamp *= player.capeDrag / D.capeDrag;   // the slider only: a rule's wind_drag already scales the wind
+    if (P.capeInertia != D.capeInertia)
+    {   // the share of the wearer's move the cape makes with them: 0 = none, the default = this solver's own, 1 = all of it
+        const float own = 1.0f - p.linInertia, i = P.capeInertia;
+        p.linInertia = 1.0f - (i < D.capeInertia ? own * i / D.capeInertia : own + (1.0f - own) * (i - D.capeInertia) / (1.0f - D.capeInertia));
+    }
+    p.maxTwist = rule && (rule->has & capestep::FEEL_SWING) ? rule->maxSwing : 0.0f;
+}
+
 capestep::HoldUse XpbdTune(XpbdCloth& cl, const caperig::Desc& R, bool body, float capeHold, const capestep::Params& P,
                            float wpm, const capestep::Frame& f, const V3* tgt, const V3& wind, float capeWind,
-                           bool ground, float groundY, const XpbdClothParams& base)
+                           bool ground, float groundY, const XpbdClothParams& base, const capestep::Params& player, const capestep::GridFeel* rule)
 {
     const V3 back = R.side == caperig::SIDE_FRONT ? f.fwd : V3(-f.fwd.x, -f.fwd.y, -f.fwd.z);
     XpbdClothParams p = base;
+    XpbdFeel(p, P, player, rule);
     p.cols = R.cols; p.rows = R.rows;
     p.wrapCols = (R.side == caperig::SIDE_WRAP);
     const float upm = UNITS_PER_METRE_MODEL * wpm;
@@ -1692,11 +1733,19 @@ capestep::HoldUse XpbdTune(XpbdCloth& cl, const caperig::Desc& R, bool body, flo
     p.particleRadius = base.particleRadius * wpm;
     p.resetDistance = base.resetDistance * wpm;
     p.maxAirSpeed = base.maxAirSpeed * wpm;
+    p.flutter = P.capeFlutter * P.capeFlutterGain * g_xpbdFlutter; p.flutterHz = P.capeFlutterHz;   // 2026-12-26: LEAF.ini's flutter reaches this solver too
+    cl.SetFlutterWind(sqrtf(wind.x * wind.x + wind.z * wind.z) * capeWind);
     cl.SetParams(p);
     cl.SetPins(tgt, back);
 
     const bool frontG = R.side == caperig::SIDE_FRONT;
-    capestep::HoldUse h; h.hold = frontG && body ? P.capeFrontHold : capeHold; h.before = h.hold; h.push = 0.0f; h.windEased = false;
+    capestep::HoldUse h; h.hold = frontG && body ? P.capeFrontHold : capeHold; 
+    if (frontG && body && rule && (rule->has & capestep::FEEL_STIFF))
+    {   // a stiff front panel is pulled to its modelled shape too (CapeStep.h ApplyFeel's 0.4 s^2, which only the back panel read)
+        const float s = rule->stiffness > 0.0f ? (rule->stiffness < 1.0f ? rule->stiffness : 1.0f) : 0.0f, w = 0.4f * s * s;
+        if (h.hold < w) h.hold = w;
+    }
+    h.before = h.hold; h.push = 0.0f; h.windEased = false;
     if (!frontG && body && h.hold > 0.0f)
     {
         h.push = sqrtf(wind.x * wind.x + wind.z * wind.z) * capeWind;
@@ -1784,6 +1833,7 @@ LEAF_API leaf_cape* LEAF_CALL leaf_cape_create(const unsigned char* skel, size_t
         if (!ParseSkeletonFile(skel, skelLen, sd)) { SetErr("cape skeleton unreadable"); return LEAF_E_FAILED; }
         leaf_cape* c = new leaf_cape(); out = c;
         caperig::BuildAllFromFile(sd, only, c->grids, c->why, &c->chains);
+        for (size_t g = 0; g < c->grids.size(); ++g) StrayFront(c->grids[g]);
         if (c->grids.empty() && c->chains.empty()) { SetErr("no usable grid or chain in the cape skeleton: " + c->why); return LEAF_E_FAILED; }
         if ((int)c->grids.size() > LEAF_CAPE_MAX_GRIDS || (int)c->chains.size() > LEAF_CAPE_MAX_CHAINS) { SetErr("too many grids or chains in the cape skeleton"); return LEAF_E_FAILED; }
         c->body = c->grids.empty() ? c->chains[0].mode == caperig::MODE_BODY : c->grids[0].mode == caperig::MODE_BODY;
@@ -1887,8 +1937,9 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step(leaf_cape* ch, const leaf_cape_params
             if (g < c->feel.size()) cs::ApplyFeel(Pg, holdG, windG, c->feel[g], feelAmount);
             if (useXpbd)
             {
-                bool ini = c->xini[g] != 0; XpbdEnsure(c->xcl[g], ini, c->xlw[g], R, wpm, c->xpbdParams); c->xini[g] = ini ? 1 : 0;
-                const cs::HoldUse hu = XpbdTune(c->xcl[g], R, body, holdG, Pg, wpm, fr, tgt, wind, windG, in->ground != 0, in->groundY, c->xpbdParams);
+                XpbdClothParams xp = c->xpbdParams; xp.folds = c->FoldsOf(g);
+                bool ini = c->xini[g] != 0; XpbdEnsure(c->xcl[g], ini, c->xlw[g], R, wpm, xp); c->xini[g] = ini ? 1 : 0;
+                const cs::HoldUse hu = XpbdTune(c->xcl[g], R, body, holdG, Pg, wpm, fr, tgt, wind, windG, in->ground != 0, in->groundY, xp, P, g < c->feel.size() ? &c->feel[g] : NULL);
                 if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.hold[g] = hu.hold;
                 XpbdColliders(c->xcl[g], caps, kind, base, in->nCaps, in->useCaps != 0, P, gear.torsoShrink, wpm, &c->slot[g * 24], c->slotN[g]);
                 if (g < (size_t)LEAF_CAPE_MAX_GRIDS) o.slotN[g] = c->slotN[g];
@@ -1918,7 +1969,9 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step(leaf_cape* ch, const leaf_cape_params
             for (int k = 0; k < in->nExtra; ++k)
             {
                 Capsule e; e.a = C3(in->extra[k].a); e.b = C3(in->extra[k].b); e.r = in->extra[k].r;
-                if (useXpbd) c->xcl[g].AddCollider(e); else c->cl[g].AddCollider(e);
+                const bool under = useXpbd && c->grids[g].side == cr::SIDE_BACK;   // ABI 32: a back sheet lies over them
+                if (in->extra[k].kind == LEAF_BONE_CAP_CLOTHES && !under) continue;
+                if (under) c->xcl[g].AddOver(e); else if (useXpbd) c->xcl[g].AddCollider(e); else c->cl[g].AddCollider(e);
             }
         for (size_t g = 0; g < c->grids.size(); ++g) { if (useXpbd) c->xcl[g].Step(in->dt); else c->cl[g].Step(in->dt); }
         for (size_t h = 0; h < c->chains.size(); ++h) c->st[h].Step(in->dt);
@@ -1930,7 +1983,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step(leaf_cape* ch, const leaf_cape_params
             if (useXpbd)
             {
                 XpbdClothCounters& n = c->xcl[g].n;
-                for (int k = 0; k < 24; ++k)
+                for (int k = 0; k < XPBD_MAX_CAPS; ++k)
                 {
                     const long v = n.pushBySlot[k]; if (!v) continue;
                     if (k < sn) c->pushBody += v;
@@ -2323,7 +2376,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_extra_caps(leaf_cape* c, const leaf_bo
     if (!c) { SetErr("leaf_cape_set_extra_caps: no handle"); return LEAF_E_ARG; }
     c->extraCaps.clear();
     if (n == 0) return LEAF_OK;
-    if (!caps || n < 0 || n > LEAF_MAX_EXTRA_CAPS) return BadArg("leaf_cape_set_extra_caps: 0..8 capsules");
+    if (!caps || n < 0 || n > LEAF_CAPE_MAX_EXTRA_CAPS) return BadArg("leaf_cape_set_extra_caps: 0..14 capsules");
     const int nb = c->palette ? (int)c->bodySk.name.size() : 0;
     for (int k = 0; k < n; ++k)
     {
@@ -2389,6 +2442,25 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_solver(const leaf_cape* c)
     return c->solver;
 }
 
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_set_folds(leaf_cape* c, float strength)
+{
+    if (!c || !(strength >= 0.0f && strength <= 1.0f)) return BadArg("leaf_cape_set_folds: a cape and 0..1");
+    c->folds = strength;
+    return LEAF_OK;
+}
+
+LEAF_API leaf_i32 LEAF_CALL leaf_cape_get_folds(const leaf_cape* c, leaf_i32* waves, float* hem)
+{
+    if (!c) { SetErr("leaf_cape_get_folds: no handle"); return LEAF_E_ARG; }
+    int w = 0; float h = 0.0f;
+    if (c->solver == LEAF_SOLVER_XPBD)
+        for (size_t g = 0; g < c->grids.size(); ++g)
+            if (c->xini[g] && c->grids[g].side == caperig::SIDE_BACK && !c->feel[g].spread && c->xcl[g].FoldWaves() > w) { w = c->xcl[g].FoldWaves(); h = c->xcl[g].HemFold(); }
+    if (waves) *waves = w;
+    if (hem) *hem = h;
+    return LEAF_OK;
+}
+
 LEAF_API leaf_i32 LEAF_CALL leaf_cape_step_palette(leaf_cape* c, const leaf_cape_params* p, const float* body, leaf_i32 nb, const leaf_cape_palette_in* in,
                                                    float* out, leaf_i32 nOut, leaf_cape_out* info)
 {
@@ -2399,7 +2471,7 @@ LEAF_API leaf_i32 LEAF_CALL leaf_cape_step_palette(leaf_cape* c, const leaf_cape
     if (nb != nBody || nOut != nBody + nc) return BadArg(acb::Fmt("leaf_cape_step_palette: nb must be %.0f and nOut %.0f", (double)nBody, (double)(nBody + nc)).c_str());
     if (c->dead) { SetErr("this cape faulted earlier: destroy it"); return LEAF_E_FAULTED; }
     if (!FinM(body, nb * 12)) { ++c->refused; SetErr("non-finite body matrix: step refused"); return LEAF_E_REFUSED; }
-    std::vector<float> nowF, pose; leaf_cape_cap caps[LEAF_CAPE_MAX_CAPS], ex[LEAF_MAX_EXTRA_CAPS]; leaf_cape_in ci; leaf_cape_out co;
+    std::vector<float> nowF, pose; leaf_cape_cap caps[LEAF_CAPE_MAX_CAPS], ex[LEAF_CAPE_MAX_EXTRA_CAPS]; leaf_cape_in ci; leaf_cape_out co;
     const int rc = Guard([&]() -> int {
         namespace cr = caperig; namespace cs = capestep;
         cs::Params P; CapeParamsFromC(p, P);

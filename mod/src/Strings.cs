@@ -66,6 +66,8 @@ public static partial class Strings
         public const string StopMotionFpsHint = "How many times a second the cloth moves when Cloth motion is Stop-motion (4 to 30).";
         public const string CapeSolverLabel = "Cape solver";
         public const string CapeSolverHint = "XPBD (default): Meitou-only aerodynamic cloth solver for hand-rigged capes. Legacy: classic cloth solver (plugin parity).";
+        public const string HeroFoldsLabel = "Hero folds (test)";
+        public const string HeroFoldsHint = "Long folds down the back of a cape and a wavy hem, like a comic-book hero's. Deeper the faster you run. Works on capes made for LEAF, with the XPBD cape solver.";
         public const string ClothOnLabel = "Cloth on";
         public const string ClothOnHint = "Your characters: cloth moves on your own squad only (the lightest). Everyone nearby: NPCs too, up to the configured character cap nearest the camera at a time, your squad first.";
         public const string MaxSimulatedLabel = "Max simulated characters";

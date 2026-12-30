@@ -58,6 +58,7 @@ public static class HatHair
             ("PrepareFittedHair", s_prepareFitted), ("IsFittedHairPrepared", s_isPrepared), ("FittedPart", s_fittedPart), ("PartLodScale", s_lodScale), ("FindMesh", s_findMesh),
             ("HairFit.TryHeadFrame", TryHeadFrame), ("HairFit.TryPeekDecision", s_peek), ("HairFit.Decision.Fit", s_fit), ("HairFit.Decision.RestoredPart", s_restored) }
             .Where(x => x.V is null).Select(x => x.N));
+        if (Game.GameAccess.Gone("HairFit")) Missing = "HairFit (pretended)";
         Ready = Missing.Length == 0;
     }
 

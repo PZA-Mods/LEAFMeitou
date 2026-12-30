@@ -179,6 +179,10 @@ public sealed class LeafSettings
     [Setting(Strings.En.CapeSolverLabel, Hint = Strings.En.CapeSolverHint, Options = ["XPBD", "Legacy"])]
     public string CapeSolver { get; set; } = "XPBD";
 
+    /// <summary>Hero folds (the user, 2026-12-26: a comic-book cape's furls "as an extra setting"): Off (default), Soft, Heroic. Live.</summary>
+    [Setting(Strings.En.HeroFoldsLabel, Hint = Strings.En.HeroFoldsHint, Options = ["Off", "Soft", "Heroic"])]
+    public string HeroFolds { get; set; } = "Off";
+
     /// <summary>The window's language: Meitou's own ("auto") or one of LEAF's four.</summary>
     [Setting(Strings.En.LangLabel, Hint = Strings.En.LangHint, Options = ["auto", "en", "ru", "zh", "ja"])]
     public string Language { get; set; } = "auto";
