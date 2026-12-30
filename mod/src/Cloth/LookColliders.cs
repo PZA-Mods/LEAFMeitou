@@ -109,6 +109,7 @@ public static class LookColliders
     /// <summary>The plugin's pack capsules for one worn pack (leaf_pack_bag_caps = PackBagCaps), only for a rigid pack (DominanceOf), as the plugin.</summary>
     public static unsafe LeafBoneCap[] PackCaps(string path, byte[]? bodySkel, int nb, out string why)
     {
+        if (RunTimeMesh.OnDisk(path) is null) { why = "mesh file not on disk"; return []; }
         byte[] bytes = File.ReadAllBytes(path);
         if (!LeafCore.Decide(bytes, null, out var info, out string err)) { why = "mesh: " + err; return []; }
         if (info.Rigid == 0) { why = "not rigid (the plugin's pack test)"; return []; }
@@ -157,6 +158,7 @@ public static class LookColliders
     /// <summary>A stowed weapon: the mesh's box, its longest axis as the capsule, through the part Offset and the bone's bind pose (model bind).</summary>
     public static unsafe (LeafBoneCap Cap, float Len)? WeaponCap(string path, int bone, Matrix4x4 offset, SkeletonRig body)
     {
+        if (RunTimeMesh.OnDisk(path) is null) return null;
         var m = OgreMeshReader.Read(File.ReadAllBytes(path));
         Vector3 lo = new(float.MaxValue), hi = new(float.MinValue); int n = 0;
         foreach (var (pos, _) in Blocks(m)) foreach (var p in pos) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); n++; }

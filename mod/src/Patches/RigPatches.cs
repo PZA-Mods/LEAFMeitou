@@ -290,7 +290,8 @@ public static class RigPatches
                 if (part.Mode != AttachMode.SharedSkeleton) continue;
                 string? wornPath = rigs.FindMesh(part.Mesh);
                 var choice = ClothDecide.Of(part, wornPath, __result, skelName);
-                if (choice.Kind == ClothKind.Skip || RunTimeMesh.OnDisk(wornPath) is null) continue;
+                // ClothDecide already skips non-disk meshes; only check wornPath here when a non-skip decision was returned.
+                if (choice.Kind == ClothKind.Skip || wornPath is null) continue;
                 if (picked.Any(p => string.Equals(Path.GetFileName(p.WornPath), Path.GetFileName(wornPath), StringComparison.OrdinalIgnoreCase))) continue;   // one rig per mesh
                 picked.Add((part, wornPath!, choice));
             }

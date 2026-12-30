@@ -228,6 +228,10 @@ public static class ClothDecide
 
     public static ClothChoice Of(CharacterPart part, string? wornPath, SkeletonRig body, string bodySkelName)
     {
+        // Check the cache first: run-time / missing-file decisions are never stored in s_choice, so a hit avoids repeat File.Exists syscalls.
+        string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-") + (Patches.Garments.NewCapes ? "|d" : "");
+        if (s_choice.TryGetValue(key, out var cached)) return cached;
+
         // Another code mod may draw a worn part with a mesh it made at run time: part.Mesh is then that mod's own name (no resource lookup
         // finds it), not the record's file. LEAF cannot rig a mesh that is not a file, so the part stays as that mod draws it. Not cached
         // (such names are often new per character and per wound) and logged as one counted rule line, not one line per mesh.
@@ -249,7 +253,6 @@ public static class ClothDecide
                 return m;
             }
         }
-        string key = (wornPath ?? part.Mesh) + "|" + part.Record?.StringId + "|" + bodySkelName + "|" + (Patches.Garments.Backpacks ? "p" : "-") + (Patches.Garments.NewCapes ? "|d" : "");
         bool noFile = false;
         var choice = s_choice.GetOrAdd(key, _ =>
         {
