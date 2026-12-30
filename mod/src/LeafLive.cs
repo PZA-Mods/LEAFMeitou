@@ -84,24 +84,32 @@ public static unsafe class LeafLive
     public static string IniSource { get; private set; } = "leafcore's defaults (no LEAF.ini)";
 
     public static string OwnIni => Path.Combine(Leaf.Folder, "LEAF.ini");
+    static string WritableOwnIni => string.IsNullOrEmpty(Leaf.DataDir) ? "" : Path.Combine(Leaf.DataDir, "LEAF.ini");
     static string BaseIni => Path.Combine(Leaf.KenshiDir, "mods", "LEAF", "LEAF.ini");
-    static string LiveIni => Path.Combine(Path.GetDirectoryName(Leaf.IniCopy) ?? "", "LEAF.ini.live");
+    static string LiveIni => string.IsNullOrEmpty(Leaf.IniCopy) ? "" : Path.Combine(Path.GetDirectoryName(Leaf.IniCopy) ?? "", "LEAF.ini.live");
 
     /// <summary>Right after Leaf.SetFolders, before any rig: builds the rigs' copy (U6, the layers above).</summary>
     public static void PrepareIni()
     {
         lock (s_lock) BuildCopy();
-        Leaf.IniFound = true;
+        Leaf.IniFound = !string.IsNullOrEmpty(Leaf.IniCopy) && File.Exists(Leaf.IniCopy);
     }
 
     static void BuildCopy()
     {
-        bool baseThere = File.Exists(BaseIni), own = File.Exists(OwnIni);
+        if (string.IsNullOrEmpty(Leaf.IniCopy))
+        {
+            IniSource = "the plugin's defaults (cache folder not writable)";
+            return;
+        }
+        bool baseThere = File.Exists(BaseIni);
+        string ownPath = File.Exists(WritableOwnIni) ? WritableOwnIni : OwnIni;
+        bool own = !string.IsNullOrEmpty(ownPath) && File.Exists(ownPath);
         if (baseThere) File.Copy(BaseIni, Leaf.IniCopy, overwrite: true);
         else File.WriteAllText(Leaf.IniCopy, "[LEAF]\r\n", Encoding.ASCII);
         int n = 0;
         if (own)
-            foreach (var (k, v) in Section(OwnIni, "LEAF"))
+            foreach (var (k, v) in Section(ownPath, "LEAF"))
                 if (!string.Equals(k, "Liveliness", StringComparison.OrdinalIgnoreCase) && SetIni(Leaf.IniCopy, "LEAF", k, v)) n++;
         if (LeafMod.Settings is { } s) WritePage(Leaf.IniCopy, s);
         SetIni(Leaf.IniCopy, "LEAF", "Liveliness", "3");
@@ -167,10 +175,16 @@ public static unsafe class LeafLive
             float g = 1f, d = 1f;
             try
             {
-                if (old.Gen > 0) BuildCopy();   // the first Apply follows PrepareIni: the copy is fresh
-                File.Copy(Leaf.IniCopy, LiveIni, overwrite: true);
-                SetIni(LiveIni, "LEAF", "Liveliness", level.ToString(CultureInfo.InvariantCulture));
-                if (level != 3 && !Factors(out g, out d, out err)) { g = 1f; d = 1f; }
+                if (!string.IsNullOrEmpty(Leaf.IniCopy) && !string.IsNullOrEmpty(LiveIni))
+                {
+                    if (old.Gen > 0 || !File.Exists(Leaf.IniCopy)) BuildCopy();   // the first Apply follows PrepareIni: the copy is fresh
+                    if (File.Exists(Leaf.IniCopy))
+                    {
+                        File.Copy(Leaf.IniCopy, LiveIni, overwrite: true);
+                        SetIni(LiveIni, "LEAF", "Liveliness", level.ToString(CultureInfo.InvariantCulture));
+                        if (level != 3 && !Factors(out g, out d, out err)) { g = 1f; d = 1f; }
+                    }
+                }
             }
             catch (Exception e) { err = " (" + e.GetType().Name + ": " + e.Message + ")"; }
             var f = new Feel(old.Gen + 1, level, g, d, s.CapeWind, wind, s.StormWind, s.Enabled, s.AutoCloth, s.PackSway, Exact: old.Gen > 0 || old.Exact,
@@ -209,20 +223,37 @@ public static unsafe class LeafLive
     public static string? Effective(string key) => GetIni(Leaf.IniCopy, "LEAF", key);
 
     /// <summary>A value from the mod's own LEAF.ini (any section), or null.</summary>
-    public static string? Own(string section, string key) => File.Exists(OwnIni) ? GetIni(OwnIni, section, key) : null;
+    public static string? Own(string section, string key)
+    {
+        if (!string.IsNullOrEmpty(WritableOwnIni) && File.Exists(WritableOwnIni)) return GetIni(WritableOwnIni, section, key);
+        return File.Exists(OwnIni) ? GetIni(OwnIni, section, key) : null;
+    }
 
     /// <summary>Writes keys into the mod's own LEAF.ini (creating it), then rebuilds the copy and re-tunes live drivers (one generation).</summary>
     public static bool WriteOwn(string why, string section, params (string Key, string Value)[] kv)
     {
+        string target = WritableOwnIni;
+        if (string.IsNullOrEmpty(target)) return false;
         bool ok = true;
         lock (s_lock)
         {
-            if (!File.Exists(OwnIni))
-                File.WriteAllText(OwnIni, "; LEAF for Meitou: the LEAF window's settings (the plugin's LEAF.ini keys). Edit by hand, then Reload ini.\r\n[LEAF]\r\n", Encoding.ASCII);
-            foreach (var (k, v) in kv) ok &= SetIni(OwnIni, section, k, v);
+            try
+            {
+                if (!File.Exists(target))
+                {
+                    if (target != OwnIni && File.Exists(OwnIni)) File.Copy(OwnIni, target, overwrite: true);
+                    else File.WriteAllText(target, "; LEAF for Meitou: the LEAF window's settings (the plugin's LEAF.ini keys). Edit by hand, then Reload ini.\r\n[LEAF]\r\n", Encoding.ASCII);
+                }
+                foreach (var (k, v) in kv) ok &= SetIni(target, section, k, v);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Leaf.Log($"LEAF warning: could not write '{target}' ({e.GetType().Name}: {e.Message})");
+                return false;
+            }
         }
         if (section == "LEAF") IniChanged(why);
-        if (!ok) Leaf.Log(Strings.Format("log.feel_ini", OwnIni, Marshal.GetLastPInvokeError()));
+        if (!ok) Leaf.Log(Strings.Format("log.feel_ini", target, Marshal.GetLastPInvokeError()));
         return ok;
     }
 

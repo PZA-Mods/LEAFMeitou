@@ -32,14 +32,15 @@ public static class Leaf
     public static volatile string OffWhy = "";
     public static Action<string> LogSink = _ => { };
     public static string CoreVersion = "";
-    public static string ModVersion = "0.6.31";
+    public static string ModVersion = "0.6.32";
 
-    public static string Folder = "";        // Kenshi\mods\LEAFMeitou
+    public static string Folder = "";        // Kenshi\mods\LEAFMeitou (read-only assets: leaf.json, lang, leafcore)
+    public static string DataDir = "";       // writable root for cache/ and recordings/ (Folder when writable, else LocalAppData or Temp)
     public static string KenshiDir = "";
-    public static string CacheDir = "";      // <mod>\cache\autorig (leafcore's rig cache, the plugin's layout)
-    public static string RigFilesDir = "";   // <mod>\cache\meitou (the rig mesh / skeleton Meitou reads, by stem)
-    public static string RecordDir = "";     // <mod>\recordings
-    public static string IniCopy = "";       // a copy of Kenshi\mods\LEAF\LEAF.ini (leaf_settings_from_ini may write migrated keys)
+    public static string CacheDir = "";      // <DataDir>\cache\autorig (leafcore's rig cache, the plugin's layout)
+    public static string RigFilesDir = "";   // <DataDir>\cache\meitou (the rig mesh / skeleton Meitou reads, by stem)
+    public static string RecordDir = "";     // <DataDir>\recordings
+    public static string IniCopy = "";       // <DataDir>\cache\LEAF.ini.copy (leaf_settings_from_ini may write migrated keys)
     public static bool IniFound;
 
     public static int Faults, Exceptions;
@@ -103,20 +104,94 @@ public static class Leaf
         }
     }
 
+    /// <summary>Optional test hook to simulate a read-only directory (returns false to reject writing to that root).</summary>
+    public static Func<string, bool>? WritableProbeOverride;
+
     public static void SetFolders(string modFolder)
     {
         Folder = modFolder;
         (KenshiDir, string how) = KenshiFolder.Find(modFolder);
         Log(KenshiDir.Length > 0 ? Strings.Format("log.kenshi", KenshiDir, how) : Strings.Format("log.kenshi_missing", how));
-        CacheDir = Path.Combine(modFolder, "cache", "autorig");
-        RigFilesDir = Path.Combine(modFolder, "cache", "meitou");
-        RecordDir = Path.Combine(modFolder, "recordings");
-        Directory.CreateDirectory(CacheDir);
-        Directory.CreateDirectory(RigFilesDir);
-        Directory.CreateDirectory(RecordDir);
+
+        string dataRoot = "";
+        if (TryPrepareDataRoot(modFolder, out string modWhy))
+        {
+            dataRoot = modFolder;
+        }
+        else
+        {
+            Log($"LEAF mod folder '{modFolder}' is not writable ({modWhy}); trying writable fallback for cache/recordings");
+            var candidates = new List<string>();
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localApp))
+                candidates.Add(Path.Combine(localApp, "Meitou", "leaf-cache"));
+            string tmp = Path.GetTempPath();
+            if (!string.IsNullOrWhiteSpace(tmp))
+                candidates.Add(Path.Combine(tmp, "pza-leaf-cache"));
+
+            foreach (var cand in candidates)
+            {
+                if (TryPrepareDataRoot(cand, out string candWhy))
+                {
+                    dataRoot = cand;
+                    Log($"LEAF using writable cache folder '{dataRoot}'");
+                    break;
+                }
+                Log($"LEAF fallback cache folder '{cand}' not writable ({candWhy})");
+            }
+        }
+
+        DataDir = dataRoot;
+        if (dataRoot.Length > 0)
+        {
+            CacheDir = Path.Combine(dataRoot, "cache", "autorig");
+            RigFilesDir = Path.Combine(dataRoot, "cache", "meitou");
+            RecordDir = Path.Combine(dataRoot, "recordings");
+            IniCopy = Path.Combine(dataRoot, "cache", "LEAF.ini.copy");
+        }
+        else
+        {
+            CacheDir = "";
+            RigFilesDir = "";
+            RecordDir = "";
+            IniCopy = "";
+            Log("LEAF warning: no writable cache folder available; continuing without disk cache");
+        }
+
         var ini = Path.Combine(KenshiDir, "mods", "LEAF", "LEAF.ini");
-        IniCopy = Path.Combine(modFolder, "cache", "LEAF.ini.copy");
         IniFound = File.Exists(ini);
-        if (IniFound) File.Copy(ini, IniCopy, overwrite: true);
+        if (IniFound && IniCopy.Length > 0)
+        {
+            try { File.Copy(ini, IniCopy, overwrite: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log($"LEAF warning: could not copy LEAF.ini to '{IniCopy}' ({e.GetType().Name}: {e.Message})");
+                IniFound = false;
+            }
+        }
+    }
+
+    static bool TryPrepareDataRoot(string root, out string why)
+    {
+        why = "";
+        if (string.IsNullOrWhiteSpace(root)) { why = "empty path"; return false; }
+        if (WritableProbeOverride is { } probe && !probe(root)) { why = "read-only (simulated)"; return false; }
+        try
+        {
+            string cache = Path.Combine(root, "cache");
+            Directory.CreateDirectory(Path.Combine(cache, "autorig"));
+            Directory.CreateDirectory(Path.Combine(cache, "meitou"));
+            Directory.CreateDirectory(Path.Combine(root, "recordings"));
+            // Probe actual writeability: on a read-only mount, CreateDirectory succeeds if the directory already exists.
+            string probeFile = Path.Combine(cache, $".leaf_write_probe_{Environment.ProcessId}_{Guid.NewGuid():N}");
+            using (File.Create(probeFile)) { }
+            File.Delete(probeFile);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            why = e.GetType().Name + ": " + e.Message;
+            return false;
+        }
     }
 }
