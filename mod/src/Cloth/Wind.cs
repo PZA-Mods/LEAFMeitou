@@ -76,7 +76,17 @@ public static unsafe class Wind
     // ---- counters for the 5 s line (any thread)
     public static long BonePushes, BeadPushes, CapePushes, ZeroPushes, SpeedFaults;
     static long s_bone0, s_bead0, s_cape0;
+    const int MaxSampledPushes = 16;
+    static int s_pushCount;
     static readonly ConcurrentDictionary<string, float> s_lastPush = new(StringComparer.Ordinal);
+
+    static bool ShouldSamplePush() => Volatile.Read(ref s_pushCount) < MaxSampledPushes;
+
+    static void RecordPush(string key, float value)
+    {
+        if (s_lastPush.TryAdd(key, value))
+            Interlocked.Increment(ref s_pushCount);
+    }
 
     /// <summary>Real milliseconds (the plugin's GetTickCount64); the offline check replaces it.</summary>
     public static Func<long> RealMs = () => ClothClock.RealTime.ElapsedMilliseconds;
@@ -252,7 +262,7 @@ public static unsafe class Wind
         float w = BonePushMagnitude(speed, f.Cfg.WindScale, f.GustBone, scale, f.Cfg.AutoRigWind);
         Interlocked.Increment(ref BonePushes);
         if (w == 0) Interlocked.Increment(ref ZeroPushes);
-        s_lastPush[who] = w;
+        if (ShouldSamplePush()) RecordPush(who, w);
         return new Vector3(f.DirX * w, 0, f.DirZ * w);
     }
 
@@ -274,8 +284,10 @@ public static unsafe class Wind
         public bool Init;
     }
 
+    sealed class SharedBox(float clock, LeafSharedWind value) { public readonly float Clock = clock; public readonly LeafSharedWind Value = value; }
     static LeafSharedWind s_shared;
     static bool s_sharedInit;
+    static SharedBox? s_sharedBox;
     static readonly object s_sharedLock = new();
 
     /// <summary>Once per bead wearer per step, BEFORE the gate (as UpdateRig): the wearer's absolute position into its track. A teleport
@@ -315,17 +327,22 @@ public static unsafe class Wind
         fixed (LeafMotionTrack* m = &a.Track) LeafCore.leaf_wind_apparent_accel(&wearer, m, &air, &gx, &gz);
         if (!float.IsFinite(gx + gz)) { gx = 0; gz = 0; }
         Interlocked.Increment(ref BeadPushes);
-        s_lastPush["beads " + who] = MathF.Sqrt(gx * gx + gz * gz);
+        if (ShouldSamplePush()) RecordPush("beads " + who, MathF.Sqrt(gx * gx + gz * gz));
         return (gx, gz);
     }
 
     /// <summary>The step's SharedWind: one value per LEAF step, built by the step's first wearer (bead or cape) with its own speed (F86).</summary>
     static LeafSharedWind Shared(Frame f, float speed)
     {
+        // Fast path: SharedWindSet returns false when clock matches the already-computed value.
+        if (Volatile.Read(ref s_sharedBox) is { } cached && cached.Clock == f.Clock)
+            return cached.Value;
         lock (s_sharedLock)
         {
+            if (s_sharedBox is { } b && b.Clock == f.Clock) return b.Value;
             if (!s_sharedInit) { s_shared = LeafCore.DefaultSharedWind(); s_sharedInit = true; }
             fixed (LeafSharedWind* sw = &s_shared) LeafCore.leaf_wind_shared_set(sw, f.Clock, f.DirX, f.DirZ, speed, f.GustBead);
+            Volatile.Write(ref s_sharedBox, new SharedBox(f.Clock, s_shared));
             return s_shared;
         }
     }
@@ -335,9 +352,9 @@ public static unsafe class Wind
     /// user vote 2026-11-04). So: windScale x 0.6 x 10 x wpm x speed (storm included) x WindGust along the eased direction, capped at 6 g.
     /// CapeWind is NOT in it: leafcore's cape step multiplies by its own CapeWind input (CapeStep.h GridTune / ChainFeed), as the plugin.
     /// Not yet: the per-wearer indoor fade (the plugin's outdoorAir needs the state rules' WorldWind for this wearer).</summary>
-    public static Vector3 CapePush(Vector3 pos, float worldPerModel, string who = "cape") => CapeCore(pos, worldPerModel, 1f, who);
+    public static Vector3 CapePush(Vector3 pos, float worldPerModel, string who = "cape") => CapeCore(pos, worldPerModel, 1f, who, null);
 
-    static Vector3 CapeCore(Vector3 pos, float worldPerModel, float outdoor, string who)
+    static Vector3 CapeCore(Vector3 pos, float worldPerModel, float outdoor, string? who, string? prefix)
     {
         var f = s_frame;
         var wearer = Shared(f, SpeedAt(f, pos.X, pos.Z));
@@ -347,7 +364,11 @@ public static unsafe class Wind
         LeafCore.leaf_wind_apparent_accel(&wearer, null, &air, &gx, &gz);
         if (!float.IsFinite(gx + gz)) { gx = 0; gz = 0; }
         Interlocked.Increment(ref CapePushes);
-        s_lastPush[who] = MathF.Sqrt(gx * gx + gz * gz);
+        if (ShouldSamplePush())
+        {
+            string label = who ?? (prefix is null ? "cape" : prefix + outdoor.ToString("0.00", CultureInfo.InvariantCulture) + ")");
+            RecordPush(label, MathF.Sqrt(gx * gx + gz * gz));
+        }
         return new Vector3(gx, 0, gz);
     }
 
@@ -363,7 +384,7 @@ public static unsafe class Wind
         o += ((worldWind ? 1f : 0f) - o) * k;
         if (!(o >= 0)) o = 0; if (o > 1) o = 1;
         s_capeOutdoor[id] = o;
-        return CapeCore(pos, worldPerModel, o, "cape " + id);
+        return CapeCore(pos, worldPerModel, o, ShouldSamplePush() ? "cape " + id : null, null);
     }
 
     /// <summary>The state rules' WorldWind for a renderer CharState (false = indoors: no world wind). InstallProviders sets WP-B's States.WorldWind;
@@ -392,7 +413,7 @@ public static unsafe class Wind
             if (!(c.Outdoor >= 0)) c.Outdoor = 0; if (c.Outdoor > 1) c.Outdoor = 1;
             o = c.Outdoor;
         }
-        return CapeCore(pos, worldPerModel, o, ww && o >= 1f ? "cape" : "cape (fading " + o.ToString("0.00", CultureInfo.InvariantCulture) + ")");
+        return CapeCore(pos, worldPerModel, o, ww && o >= 1f ? "cape" : null, ww && o >= 1f ? null : "cape (fading ");
     }
 
     /// <summary>A cape driver is gone: drop its indoor fade.</summary>
@@ -432,6 +453,7 @@ public static unsafe class Wind
             sb.Append(n == 1 ? "" : ", ").Append(kv.Key).Append(' ').Append(kv.Value.ToString("0.#", inv));
         }
         s_lastPush.Clear();
+        Volatile.Write(ref s_pushCount, 0);
         float camSpeed = f.Forced ? f.ForcedSpeed : s_cameraSpeed;
         Leaf.Log(Strings.Format("wind.five", (camSpeed / UnitsPerMetre).ToString("0.00", inv), F3(s_rawDir.X), F3(s_rawDir.Y), f.Forced ? "forced" : "scheduled",
             s_stormWeather, F2(s_stormStrength), F2(f.Storm), F2(s_stormTarget), F3(f.DirX), F3(f.DirZ), F2(f.GustBone),
@@ -452,6 +474,7 @@ public static unsafe class Wind
         s_tx = 1; s_tz = 0; s_readClock = -1; s_lastClock = -1; s_stormFactor = 1; s_stormTarget = 1; s_stormStrength = 0;
         s_stormWeather = ""; s_stormReadMs = 0; s_stormLogMs = 0; s_minuteMs = 0; s_fiveMs = 0; s_lastRealMs = 0; s_gen = int.MinValue;
         s_lastPush.Clear();
-        lock (s_sharedLock) s_sharedInit = false;
+        Volatile.Write(ref s_pushCount, 0);
+        lock (s_sharedLock) { s_sharedInit = false; Volatile.Write(ref s_sharedBox, null); }
     }
 }
