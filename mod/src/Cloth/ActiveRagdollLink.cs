@@ -44,6 +44,9 @@ public static class ActiveRagdollLink
     /// <summary>The springs' rule (pure): a posed ragdoll stops them unless it is an upright active-ragdoll reaction.</summary>
     public static bool TreatAsRagdoll(bool posedRagdoll, Func<bool> isActivePose) => posedRagdoll && !isActivePose();
 
+    /// <summary>Allocation-free overload when the caller already computed <paramref name="isActivePose"/>.</summary>
+    public static bool TreatAsRagdoll(bool posedRagdoll, bool isActivePose) => posedRagdoll && !isActivePose;
+
     static Func<long, bool>? Resolve()
     {
         long now = Environment.TickCount64;

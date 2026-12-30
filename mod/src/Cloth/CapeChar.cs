@@ -581,6 +581,8 @@ public sealed unsafe class CapeChar
 
     /// <summary>RigPatches sets the renderer before the cape steps of a wearer (its key gives the c:slot.gen id), on the pose worker's thread.</summary>
     [ThreadStatic] public static Func<object, long>? KeyOfState;
+    [ThreadStatic] internal static object? KeyRenderer;
+    [ThreadStatic] internal static Func<object, object, long>? KeyOfWithRenderer;
 
     /// <summary>Grid g's particles in world space (leaf-dump / checks), row-major (row 0 = the pins); empty when refused.</summary>
     public List<Vector3> GridPoints(int grid)
@@ -610,7 +612,9 @@ public sealed unsafe class CapeChar
             if (gate.Action == ClothAction.Reset && !(gate.Rule == Rule.BackFromHide && table.TryGetValue(seg, out var hung) && hung is not null && hung.EndHang())) table.Remove(seg);
             if (!table.TryGetValue(seg, out cc) || (cc is not null && !ReferenceEquals(cc.Asset, asset)))
             {
-                long key = KeyOfState is { } kf ? kf(state) : long.MinValue;
+                long key = KeyOfState is { } kf ? kf(state)
+                    : KeyOfWithRenderer is { } kr && KeyRenderer is { } r ? kr(r, state)
+                    : long.MinValue;
                 string id = key != long.MinValue ? Game.GameAccess.IdText(key) : "cape:" + RuntimeHelpers.GetHashCode(state).ToString("x", CultureInfo.InvariantCulture);
                 table[seg] = cc = Create(ext, seg, asset, id);
                 if (cc is not null) cc.Key = key;

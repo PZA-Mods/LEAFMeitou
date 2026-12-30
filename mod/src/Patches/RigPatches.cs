@@ -3,6 +3,7 @@
 // parameter list; every patch catches its own exceptions (Leaf.Exception), so a bug here turns LEAF off, never the game.
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Meitou.Data.Characters;
 using PZA.LEAF.Meitou.Cloth;
@@ -676,7 +677,7 @@ public static class RigPatches
                 if (gate.Action == ClothAction.Reset) ClothTable.Drop(state);
                 if (gate.Action != ClothAction.Hide && ext.Segments.Length > 0)   // Hide: nothing written, Meitou's still mesh; no drivers made
                 {
-                    var drivers = ClothTable.For(state, asset, ext, () => KeyOf(__instance, state));
+                    var drivers = ClothTable.For(state, asset, ext, __instance, s_keyOf);
                     LookColliders.Apply(asset, drivers);   // pack / weapon capsules (ClothOverPacks / ClothOverWeapons), set once per driver and switch change
                     foreach (var cc in drivers)
                     {
@@ -687,7 +688,7 @@ public static class RigPatches
                     }
                 }
                 t0 = LeafTime.Add(LeafTime.Part.Cloth, t0);
-                if (ext.Beads.Length > 0) { var rend = __instance; CapeChar.KeyOfState = st => KeyOf(rend, st); }   // the hand-rig cape's c:slot.gen id
+                if (ext.Beads.Length > 0) { CapeChar.KeyOfState = null; CapeChar.KeyRenderer = __instance; CapeChar.KeyOfWithRenderer = s_keyOf; }   // the hand-rig cape's c:slot.gen id
                 foreach (var bsg in ext.Beads)
                 {
                     var step = bsg.Spec.Kind == HandRig.Kind ? CapeStep : bsg.Spec.Kind == WeaponSash.Kind ? SashChar.StepFn : bsg.Spec.Kind == HairRig.Kind ? HairRig.StepFn : BeadStep;   // hand-rig capes: the cape step; weapon sashes; LEAF Hair; beads: WP-F's
@@ -704,12 +705,12 @@ public static class RigPatches
             long t1 = LeafTime.Start();
             bool posed = States.IsRagdoll(state);
             bool activePose = posed && ActiveRagdollLink.IsActivePose(KeyOf(__instance, state));
-            bool ragdoll = ActiveRagdollLink.TreatAsRagdoll(posed, () => activePose);
-            bool gluteRuns = RigStore.ByRig.TryGetValue(rig, out var extX) && extX.Extras is not null && LeafLive.Current.Enabled;
+            bool ragdoll = ActiveRagdollLink.TreatAsRagdoll(posed, activePose);
+            bool gluteRuns = ext?.Extras is not null && LeafLive.Current.Enabled;
             if (gluteRuns)
             {
-                if (activePose && extX!.Extras!.Glute >= 0) Interlocked.Increment(ref ActiveRagdollLink.GluteKept);
-                BodyExtrasDrive.Step(state, asset, extX!, GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, ragdoll);
+                if (activePose && ext!.Extras!.Glute >= 0) Interlocked.Increment(ref ActiveRagdollLink.GluteKept);
+                BodyExtrasDrive.Step(state, asset, ext!, GameAccess.StateBones(state), GameAccess.StatePrevious(state), world, ragdoll);
             }
 
             t1 = LeafTime.Add(LeafTime.Part.Glute, t1);
@@ -729,13 +730,24 @@ public static class RigPatches
         catch (Exception e) { Leaf.Exception("Repose postfix", e); }
     }
 
-    /// <summary>The renderer's key for a state (reverse lookup in its _states; only when a driver is made).</summary>
+    static readonly ConditionalWeakTable<object, StrongBox<long>> s_stateKeys = new();
+    static readonly Func<object, object, long> s_keyOf = KeyOf;
+
+    /// <summary>The renderer's key for a state (cached per state so repeated lookups avoid scanning _states).</summary>
     static long KeyOf(object renderer, object state)
     {
+        if (s_stateKeys.TryGetValue(state, out var cached)) return cached.Value;
         try
         {
             foreach (System.Collections.DictionaryEntry e in GameAccess.RendererStates(renderer))
-                if (ReferenceEquals(e.Value, state)) return (long)e.Key;
+            {
+                if (ReferenceEquals(e.Value, state))
+                {
+                    long k = (long)e.Key;
+                    s_stateKeys.AddOrUpdate(state, new StrongBox<long>(k));
+                    return k;
+                }
+            }
         }
         catch (Exception e) { Leaf.Exception("state key", e); }
         return long.MinValue;

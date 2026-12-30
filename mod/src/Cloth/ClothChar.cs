@@ -484,7 +484,14 @@ public static class ClothTable
     }
 
     /// <summary>The state's drivers for this asset (made on first need; an entry stays null when capped or refused). Pose workers call it.</summary>
-    public static ClothChar?[] For(object state, object asset, ExtRig ext, Func<long> key)
+    public static ClothChar?[] For(object state, object asset, ExtRig ext, Func<long> key) =>
+        ForCore(state, asset, ext, key, null, null);
+
+    /// <summary>Allocation-free overload passing <paramref name="renderer"/> and <paramref name="keyOf"/> only when creating drivers.</summary>
+    public static ClothChar?[] For(object state, object asset, ExtRig ext, object renderer, Func<object, object, long> keyOf) =>
+        ForCore(state, asset, ext, null, renderer, keyOf);
+
+    static ClothChar?[] ForCore(object state, object asset, ExtRig ext, Func<long>? key, object? renderer, Func<object, object, long>? keyOf)
     {
         if (ByState.TryGetValue(state, out var arr) && arr.Length == ext.Segments.Length)
         {
@@ -505,7 +512,7 @@ public static class ClothTable
             arr = new ClothChar?[ext.Segments.Length];
             // a look that got no driver a moment ago (after a reset dropped its empty entry): no new try before its second is over
             if (Waiting(state, asset)) { Interlocked.Increment(ref EmptyWaits); ByState.AddOrUpdate(state, arr); return arr; }
-            long k = key();
+            long k = key is not null ? key() : keyOf!(renderer!, state);
             if (!States.MayBuild(k)) { ByState.AddOrUpdate(state, arr); Wait(state, asset); return arr; }   // WP-B S11: the rebuild guard (arr all null, logged there)
             if (ClothChar.Live + arr.Length > Leaf.MaxDrivers) FreePlaces(state, arr.Length);
             bool any = false;
