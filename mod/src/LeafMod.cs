@@ -30,7 +30,7 @@ public sealed class LeafMod : IMod
         foreach (var line in PZA.MeitouUi.PzaSettings.Keep(group, context.Folder)) log("LEAF " + line);
         // LEAF Hair is read when a rig is built; a game started straight into a save builds every rig before the first host frame copies the
         // page (HostPatches), so the saved choice goes in here too (the headless --load run found it: hair stayed Off, 2026-12-04).
-        Garments.NewCapes = settings.NewCapes; HairConfig.Set(settings.HairPhysics, settings.HairBeards); SpeedCut.Set(settings.PhysicsWhenSpedUp);
+        Garments.NewCapes = settings.NewCapes; GluteConfig.Set(settings.GluteSpring, settings.AutoTails, settings.GluteHivers); BellyConfig.Set(settings.BellySpring); HairConfig.Set(settings.HairPhysics, settings.HairBeards); SpeedCut.Set(settings.PhysicsWhenSpedUp);
         // At the end of the standard list: it only reads, so its place changes nothing; the factory runs once per world (new game, load).
         context.AddSystem("poncho-watch", _ => new PonchoWatchSystem(settings, log), SystemAnchor.End);
 

@@ -60,6 +60,10 @@ public sealed class LeafSettings
     [Setting(Strings.En.GluteHiversLabel, Hint = Strings.En.GluteHiversHint)]
     public bool GluteHivers { get; set; } = false;
 
+    /// <summary>The belly spring (LEAF adds one bone to a copy of the body; scales automatically with Body Sliders / LookBulges).</summary>
+    [Setting(Strings.En.BellyLabel, Hint = Strings.En.BellyHint, Options = ["Off", "Firm", "Soft", "Loose", "Bouncy", "Extra Boing"])]
+    public string BellySpring { get; set; } = "Off";
+
     /// <summary>LEAF Hair (2026-12-04): long hair, pony tails, braids and beards get strand bones of their own and move (HairRig). Default Natural (user 2026-12-05: "make LEAF hair on by default")
     /// until the user has seen it in game. Applies to looks built after the change (re-equip, or load).</summary>
     [Setting(Strings.En.HairLabel, Hint = Strings.En.HairHint, Options = ["Off", "Subtle", "Natural", "Lively"])]

@@ -71,7 +71,13 @@ public static class LookColliders
             caps.Add(w.Cap);
             notes.Add($"weapon {part.Record.Name} .{part.Field} at {pt} on {Bone(body, ap.Bone)}: length {w.Len.ToString("0.#", inv)}, r {w.Cap.R.ToString("0.##", inv)}");
         }
-        var lc = new LookCaps([.. caps], notes.Count == 0 ? "none" : string.Join("; ", notes)) { Clothes = ClothesUnder(look, rigs, ext) };
+        // Body Sliders / LookBulge integration: inflate torso & pelvis colliders when a look has outward bulges
+        var bulges = LookBulgeLink.Build(asset, look, body);
+        foreach (var bc in bulges.ClothCaps) if (caps.Count < LeafCore.MaxExtraCaps) caps.Add(bc);
+        if (bulges.ClothCaps.Length > 0) notes.Add($"bulges: {bulges.Summary}");
+        var clothesUnder = ClothesUnder(look, rigs, ext);
+        if (bulges.BackCaps.Length > 0) clothesUnder = [.. clothesUnder, .. bulges.BackCaps];
+        var lc = new LookCaps([.. caps], notes.Count == 0 ? "none" : string.Join("; ", notes)) { Clothes = clothesUnder };
         s_byAsset.AddOrUpdate(asset, lc);
         Interlocked.Increment(ref Looks);
         Leaf.LogRule("look colliders", Strings.Format("log.look_caps", ext.Segments.Length > 0 ? string.Join(" + ", ext.Segments.Select(s => s.Cloth.WornName)) : "-",
@@ -99,7 +105,7 @@ public static class LookColliders
             if (cc is null || cc.Seg.Cloth.Pack) continue;   // a pack's tassels already collide with their own bag
             var key = (lc, feel.Backpack, feel.Weapons);
             if (Equals(cc.ExtraKey, key)) continue;
-            var want = lc is null ? [] : lc.Caps.Where(c => c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons).ToArray();
+            var want = lc is null ? [] : lc.Caps.Where(c => c.Kind == LeafCore.BoneCapClothes || (c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons)).ToArray();
             if (cc.SetExtraCaps(want, key)) Interlocked.Increment(ref Applied); else Interlocked.Increment(ref Refused);
         }
     }

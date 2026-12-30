@@ -103,6 +103,9 @@ public sealed class BodyExtrasSpec
     /// <summary>The body copy's glute vertices (bind, model space): where each sits, its weight on its glute bone, its side (0 L, 1 R). The
     /// garments over them take their glute weights from these (GluteTransfer).</summary>
     public Vector3[] GlutePos = []; public float[] GluteShare = []; public byte[] GluteSide = [];
+    /// <summary>The belly spring (Belly.cs): index of LEAF_belly among Bones (-1: none) and its body vertices for snug-garment transfer.</summary>
+    public int Belly = -1;
+    public Vector3[] BellyPos = []; public float[] BellyShare = [];
     /// <summary>The body part (BodyPart.cs): index of LEAF_part_tip among Bones (LEAF_part_sac = +1); -1: none. Its scale and vertex count.</summary>
     public int Part = -1; public float PartScale; public int PartVerts; public bool PartCensored;
     public required string Summary;
@@ -118,29 +121,31 @@ public static class BodyExtras
 
     /// <summary>The body copy for a body mesh on this rig (once per file and choice); null: nothing to add (logged once with the reasons).</summary>
     /// <param name="part">the body part's scale (PartConfig.Scale; 0: none). Human male only; the part implies the bare body.</param>
-    public static BodyExtrasSpec? For(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, float part = 0f)
+    public static BodyExtrasSpec? For(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, float part = 0f, bool belly = false)
     {
         if (!(part > 0f) || !NudeBody.Applies(bodyMeshFile)) part = 0f;
         bool nude = (NudeConfig.On || part > 0f) && NudeBody.Applies(bodyMeshFile);
-        if (!glute && !tail && !nude) return null;
+        if (!glute && !tail && !nude && !belly) return null;
         bool boing = glute && GluteConfig.Boing;   // Extra Boing: its own copy with the plateau blend (2026-12-04)
+        bool bboing = belly && BellyConfig.Boing;
         bool censor = part > 0f && PartConfig.Censored;
-        string key = CacheKey(bodyMeshFile, body.BoneCount, glute, tail, boing) + (nude ? "|n" : "") + (part > 0f ? "|p" + part.ToString(System.Globalization.CultureInfo.InvariantCulture) + (censor ? "c" : "") : "");
-        return s_cache.GetOrAdd(key, _ => new Lazy<BodyExtrasSpec?>(() => Make(bodyMeshFile, body, glute, tail, boing, nude, part, censor))).Value;
+        string key = CacheKey(bodyMeshFile, body.BoneCount, glute, tail, boing) + (belly ? (bboing ? "|yb" : "|y") : "") + (nude ? "|n" : "") + (part > 0f ? "|p" + part.ToString(System.Globalization.CultureInfo.InvariantCulture) + (censor ? "c" : "") : "");
+        return s_cache.GetOrAdd(key, _ => new Lazy<BodyExtrasSpec?>(() => Make(bodyMeshFile, body, glute, tail, boing, nude, part, censor, belly, bboing))).Value;
     }
 
     /// <summary>The body copy's cache key: a different blend (Extra Boing) is a different copy; without glutes the blend does not count.</summary>
     public static string CacheKey(string bodyMeshFile, int boneCount, bool glute, bool tail, bool boing) =>
         bodyMeshFile + "|" + boneCount + "|" + (glute ? "g" : "") + (glute && boing ? "b" : "") + (tail ? "t" : "");
 
-    static unsafe BodyExtrasSpec? Make(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, bool boing = false, bool nude = false, float part = 0f, bool censor = false)
+    static unsafe BodyExtrasSpec? Make(string bodyMeshFile, SkeletonRig body, bool glute, bool tail, bool boing = false, bool nude = false, float part = 0f, bool censor = false, bool belly = false, bool bboing = false)
     {
         string name = Path.GetFileName(bodyMeshFile);
         try
         {
             byte[] bytes = File.ReadAllBytes(bodyMeshFile);
-            if (!glute && !tail && part <= 0f) return NudeBody.MakeOnly(name, bytes);   // the bare body alone: the body's copy with no bone of ours
-            if (!glute && !tail) return PartOnly(name, bytes, body, part, censor);   // the part (and the bare body it implies), no glute or tail
+            if (!glute && !tail && !belly && part <= 0f) return NudeBody.MakeOnly(name, bytes);   // the bare body alone: the body's copy with no bone of ours
+            if (!glute && !tail && !belly) return PartOnly(name, bytes, body, part, censor);   // the part (and the bare body it implies), no glute, tail or belly
+            if (!glute && !tail && belly) return BellyOnly(name, bytes, body, bboing, nude, part, censor);
             var mesh = OgreMeshReader.Read(bytes);
             // every submesh's own vertices, in order (a body has no shared geometry; a mesh with it is refused)
             if (mesh.SharedVertexData is not null) { Refuse(name, "shared geometry"); return null; }
@@ -188,6 +193,7 @@ public static class BodyExtras
             string gWhy = Str(o.GluteWhy), tWhy = Str(o.TailWhy);
             if (o.Glute == 0 && o.Tail == 0)
             {
+                if (belly) return BellyOnly(name, bytes, body, bboing, nude, part, censor);
                 Refuse(name, (glute ? "glute: " + gWhy : "") + (glute && tail ? "; " : "") + (tail ? "tail: " + tWhy : ""));
                 return part > 0f ? PartOnly(name, bytes, body, part, censor) : null;
             }
@@ -221,11 +227,27 @@ public static class BodyExtras
                 }
                 return list;
             });
+            int bi = -1, bellyChanged = 0;
+            Vector3[] bellyPos = []; float[] bellyShare = [];
+            if (belly)
+            {
+                var curMesh = OgreMeshReader.Read(copy);
+                var subPos = curMesh.SubMeshes.Select(sm => (IReadOnlyList<Vector3>)(sm.VertexData?.ReadPositions() ?? [])).ToList();
+                var subAsg = curMesh.SubMeshes.Select(sm => sm.BoneAssignments.Select(a => (a.VertexIndex, a.BoneIndex, a.Weight)).ToList()).ToList();
+                ushort bHandle = (ushort)(nb + bones.Count);
+                if (BellyRig.TryApply(subPos, subAsg, body, bHandle, bboing, out var bNew, out var bRes, out _))
+                {
+                    bi = bones.Count;
+                    bones.Add(("LEAF_belly", bRes.ParentBone, bRes.BindPos));
+                    copy = MeshRemap.ReplaceAssignments(copy, (sub, _) => bNew[sub]);
+                    bellyPos = bRes.BellyPos; bellyShare = bRes.BellyShare; bellyChanged = bRes.Changed;
+                }
+            }
             int nudeVerts = 0;
             if (nude) { copy = NudeBody.Patch(copy, name, out nudeVerts); }
             int pi = -1, partVerts = 0;
             if (part > 0f) { pi = bones.Count; copy = AppendPart(copy, body, part, censor, nb, bones, out partVerts); }
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + key(glute, tail) + (boing ? "b" : "") + (nude ? "n" + NudeBody.Version : "") + PartKey(part, censor) + Version)))[..12];   // Loose / Soft / Firm: the 0.6.3 name
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + key(glute, tail) + (boing ? "b" : "") + (bi >= 0 ? (bboing ? "yb" : "y") + BellyRig.Version : "") + (nude ? "n" + NudeBody.Version : "") + PartKey(part, censor) + Version)))[..12];   // Loose / Soft / Firm: the 0.6.3 name
             Directory.CreateDirectory(Leaf.RigFilesDir);
             string path = Path.Combine(Leaf.RigFilesDir, $"{Path.GetFileNameWithoutExtension(name)}.leafbody.{hash}.mesh");
             if (!File.Exists(path) || new FileInfo(path).Length != copy.Length) { File.WriteAllBytes(path + ".tmp", copy); File.Move(path + ".tmp", path, overwrite: true); }
@@ -234,6 +256,7 @@ public static class BodyExtras
                 + (glute && tail ? "; " : "")
                 + (o.Tail != 0 ? $"a tail{(o.TailStub != 0 ? " (stub)" : "")} of {o.TailBones - 1} link(s), {o.TailVerts} vertices, {o.TailLength.ToString("0.00", inv)} long on '{body.ByHandle[o.TailAnchor]?.Name}'"
                                : tail ? "no tail (" + tWhy + ")" : "")
+                + (bi >= 0 ? $"; belly {bellyChanged} vertices" : "")
                 + $"; {o.Changed} vertices reweighted" + (nude ? $"; bare body: {nudeVerts} vertices re-sampled" : "") + (pi >= 0 ? $"; body part{(censor ? " (censored: pixel block)" : "")}: {partVerts} vertices at scale {part:0.00}" : "");
             Interlocked.Increment(ref Made);
             Leaf.LogRule("body extras " + name + (boing ? " boing" : ""), $"LEAF body extras '{name}'{RaceTag(name)}{(boing ? " (Extra Boing blend)" : "")}: {summary}; {bones.Count} bone(s) after the body's {nb}; copy {Path.GetFileName(path)}");
@@ -247,7 +270,7 @@ public static class BodyExtras
                         { gp.Add(new Vector3(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2])); gs.Add(x.W[k]); gd.Add((byte)(x.Bone[k] - nb)); break; }
                 }
             return new BodyExtrasSpec { BodyMesh = name, RigMeshPath = path, Bones = [.. bones], Glute = gi, Tail = ti, TailBones = o.TailBones, TailAnchor = o.TailAnchor, Summary = summary,
-                GlutePos = [.. gp], GluteShare = [.. gs], GluteSide = [.. gd], Part = pi, PartScale = pi >= 0 ? part : 0f, PartVerts = partVerts, PartCensored = pi >= 0 && censor };
+                GlutePos = [.. gp], GluteShare = [.. gs], GluteSide = [.. gd], Belly = bi, BellyPos = bellyPos, BellyShare = bellyShare, Part = pi, PartScale = pi >= 0 ? part : 0f, PartVerts = partVerts, PartCensored = pi >= 0 && censor };
         }
         catch (Exception e) { Refuse(name, e.GetType().Name + ": " + e.Message); return null; }
 
@@ -268,6 +291,35 @@ public static class BodyExtras
         bones.Add(("LEAF_part_sac", pelvis, g.Sac));
         verts = g.Count;
         return PartMesh.Append(copy, g, (ushort)pelvis, (ushort)tip, (ushort)(tip + 1), out _);
+    }
+
+    /// <summary>The body copy with belly spring (plus optional bare body / body part), without glute or tail.</summary>
+    static BodyExtrasSpec? BellyOnly(string name, byte[] bytes, SkeletonRig body, bool bboing, bool nude, float part, bool censor)
+    {
+        var mesh = OgreMeshReader.Read(bytes);
+        if (mesh.SharedVertexData is not null) { Refuse(name, "shared geometry"); return part > 0f ? PartOnly(name, bytes, body, part, censor) : nude ? NudeBody.MakeOnly(name, bytes) : null; }
+        var subPos = mesh.SubMeshes.Select(sm => (IReadOnlyList<Vector3>)(sm.VertexData?.ReadPositions() ?? [])).ToList();
+        var subAsg = mesh.SubMeshes.Select(sm => sm.BoneAssignments.Select(a => (a.VertexIndex, a.BoneIndex, a.Weight)).ToList()).ToList();
+        int nb = body.BoneCount;
+        if (!BellyRig.TryApply(subPos, subAsg, body, (ushort)nb, bboing, out var bNew, out var bRes, out string why))
+        {
+            Refuse(name, "belly: " + why);
+            return part > 0f ? PartOnly(name, bytes, body, part, censor) : nude ? NudeBody.MakeOnly(name, bytes) : null;
+        }
+        var bones = new List<(string, int, Vector3)> { ("LEAF_belly", bRes.ParentBone, bRes.BindPos) };
+        byte[] copy = MeshRemap.ReplaceAssignments(bytes, (sub, _) => bNew[sub]);
+        int nudeVerts = 0;
+        if (nude) copy = NudeBody.Patch(copy, name, out nudeVerts);
+        int pi = -1, partVerts = 0;
+        if (part > 0f) { pi = bones.Count; copy = AppendPart(copy, body, part, censor, nb, bones, out partVerts); }
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(bytes)) + (bboing ? "yb" : "y") + BellyRig.Version + (nude ? "n" + NudeBody.Version : "") + PartKey(part, censor) + Version)))[..12];
+        Directory.CreateDirectory(Leaf.RigFilesDir);
+        string path = Path.Combine(Leaf.RigFilesDir, $"{Path.GetFileNameWithoutExtension(name)}.leafbelly.{hash}.mesh");
+        if (!File.Exists(path) || new FileInfo(path).Length != copy.Length) { File.WriteAllBytes(path + ".tmp", copy); File.Move(path + ".tmp", path, overwrite: true); }
+        Interlocked.Increment(ref Made);
+        string summary = $"belly {bRes.Changed} vertices" + (nude ? $"; bare body: {nudeVerts} vertices re-sampled" : "") + (pi >= 0 ? $"; body part{(censor ? " (censored: pixel block)" : "")}: {partVerts} vertices at scale {part:0.00}" : "");
+        Leaf.LogRule("body extras " + name + " belly", $"LEAF body extras '{name}'{RaceTag(name)}: {summary}; {bones.Count} bone(s) after the body's {nb}; copy {Path.GetFileName(path)}");
+        return new BodyExtrasSpec { BodyMesh = name, RigMeshPath = path, Bones = [.. bones], Belly = 0, BellyPos = bRes.BellyPos, BellyShare = bRes.BellyShare, Summary = summary, Part = pi, PartScale = pi >= 0 ? part : 0f, PartVerts = partVerts, PartCensored = pi >= 0 && censor };
     }
 
     /// <summary>The body copy with the part and the bare body, no glute or tail.</summary>
@@ -605,6 +657,11 @@ public sealed unsafe class GluteChar
             float* up = stackalloc float[3] { _up.X, _up.Y, _up.Z };
             float* inn = stackalloc float[3] { _in.X, _in.Y, _in.Z };
             var prm = GluteConfig.Params(GluteConfig.Preset);
+            float gluteScale = LookBulgeLink.Of(_asset).GluteScale;
+            if (MathF.Abs(gluteScale - 1f) > 1e-3f)
+            {
+                prm.Gain *= gluteScale; prm.MaxUp *= gluteScale; prm.MaxSide *= gluteScale; prm.MaxIn *= MathF.Min(gluteScale, 1.35f);
+            }
             _capped = GluteTransfer.CapOf(_asset);
             if (_capped)
             {   // the rigid-layer cap: a plate layer over the glutes; the body moves at most RigidCap so nothing pokes through
@@ -659,13 +716,15 @@ public static class BodyExtrasDrive
         var x = ext.Extras;
         if (x is null) return;
         if (SpeedCut.Off)
-        {   // physics while sped up: the glute spring and the tail driver let go (their bones rest on the bind); fresh ones at 1x
+        {   // physics while sped up: the glute / belly springs and the tail driver let go (their bones rest on the bind); fresh ones at 1x
             GluteChar.Drop(state);
+            BellyChar.Drop(state);
             PartChar.Drop(state);
             if (s_tails.TryGetValue(state, out _)) s_tails.Remove(state);
             return;
         }
         if (x.Glute >= 0) GluteChar.For(state, asset, ext, ext.ExtrasBase + x.Glute)?.Step(bones, previous, world, ragdoll);
+        if (x.Belly >= 0) BellyChar.For(state, asset, ext, ext.ExtrasBase + x.Belly)?.Step(bones, previous, world, ragdoll);
         if (x.Part >= 0) PartChar.For(state, asset, ext, ext.ExtrasBase + x.Part, x.PartScale)?.Step(bones, previous, world, ragdoll);
         if (x.Tail >= 0 && x.TailBones >= 2 && !ragdoll)
         {

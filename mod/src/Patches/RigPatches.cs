@@ -24,7 +24,8 @@ sealed class BuildContext
     public Dictionary<string, BeadSegment> BeadByWorn = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> GluteByWorn = new(StringComparer.OrdinalIgnoreCase);   // worn mesh file -> its glute copy (clothes follow the glutes)
     public bool WaitForHair;     // Build(c, waitForHair): a still or a portrait, which waits for everything
-    public bool GluteRigidCap;   // bead worn mesh (or okr_hidden.mesh) -> its segment (R2)
+    public bool GluteRigidCap;   // rigid layer over the glutes caps the glute spring for this look
+    public bool BellyRigidCap;   // rigid layer over the belly caps the belly spring for this look
     public int Swaps, Reduced, SwayOff, SwayKept;   // SwayOff / SwayKept: Meitou 0.22's gear sway bake taken off a LEAF mesh / a swayed pack kept at the full count
 }
 
@@ -211,6 +212,7 @@ public static class RigPatches
             var rigs = (CharacterRigs)GameAccess.ContentRigs.GetValue(__instance)!;
 
             GluteTransfer.SetCap(__result, ctx.GluteRigidCap);   // the rigid-layer cap belongs to this look (its asset), not to the shared rig
+            BellyTransfer.SetCap(__result, ctx.BellyRigidCap);
 
             // R3: the posture layers were compiled on the 30-bone setup rig; re-resolve them by name on the extended rig.
             var fixedList = GameAccess.AssetFixed(__result);
@@ -297,7 +299,7 @@ public static class RigPatches
             // body extras (glutes, auto-tail; default Off): a body copy with LEAF's own bones, first after the body's. A body's own Sway_ chains
             // or a leaf.json "chains" rule win over auto-tail.
             BodyExtrasSpec? extras = null;
-            if (GluteConfig.On || GluteConfig.AutoTails || NudeConfig.On || PartConfig.On)
+            if (GluteConfig.On || BellyConfig.On || GluteConfig.AutoTails || NudeConfig.On || PartConfig.On)
             {
                 string bodyFile = realBody;
                 bool tail = GluteConfig.AutoTails;
@@ -322,6 +324,7 @@ public static class RigPatches
                     else { Interlocked.Increment(ref PartCover.Covered); Leaf.LogRule("part covered " + cover, $"LEAF body part: '{cover}' covers the crotch: no part on looks wearing it"); }
                 }
                 bool glute = GluteConfig.AppliesTo(bodyFile, skelName) && GluteConfig.AppliesTo(bodyPath, skelName);
+                bool belly = BellyConfig.AppliesTo(bodyFile, skelName) && BellyConfig.AppliesTo(bodyPath, skelName);
                 if (GluteConfig.On && !glute)
                 {
                     string bname = Path.GetFileName(bodyPath);
@@ -330,7 +333,7 @@ public static class RigPatches
                     else
                         Leaf.LogRule("glute hiver skip " + bname, $"LEAF glute: skipping Hive body '{bname}' (enable 'Glute spring on Hivers' in Settings > Mods to opt in)");
                 }
-                if (File.Exists(bodyFile) && string.Equals(bodyFile, bodyFound, System.StringComparison.OrdinalIgnoreCase)) extras = BodyExtras.For(bodyFile, __result, glute, tail, part);
+                if (File.Exists(bodyFile) && string.Equals(bodyFile, bodyFound, System.StringComparison.OrdinalIgnoreCase)) extras = BodyExtras.For(bodyFile, __result, glute, tail, part, belly);
                 if (extras is not null && __result.BoneCount + extras.Count > Leaf.MaxBones) extras = null;
             }
             if (picked.Count == 0 && BeadProvider is null && extras is null) return;
@@ -426,9 +429,9 @@ public static class RigPatches
             CapeChar.NoteBodySkel(ext, skelPath);   // the hand-rig cape's palette form needs the body skeleton file
             foreach (var sg in ext.Segments) ctx.ByWorn[sg.Cloth.WornName] = sg;
             foreach (var bsg in ext.Beads) ctx.BeadByWorn[bsg.Spec.WornName] = bsg;
-            // clothes follow the glutes: every worn part on the body's skeleton that LEAF does not rig as cloth gets a glute copy where it
-            // covers the glutes (class-scaled); a plate / heavy one over them sets the look's rigid-layer cap
-            if (extras is { Glute: >= 0 })
+            // clothes follow the glutes / belly: every worn part on the body's skeleton that LEAF does not rig as cloth gets a transfer copy
+            // where it covers the glutes or belly (class-scaled); a plate / heavy one over them sets the look's rigid-layer cap
+            if (extras is { Glute: >= 0 } || extras is { Belly: >= 0 })
                 foreach (var part in c.Parts)
                 {
                     if (part.Mode != AttachMode.SharedSkeleton || RunTimeMesh.OnDisk(rigs.FindMesh(part.Mesh)) is not { } wp) continue;
@@ -436,8 +439,17 @@ public static class RigPatches
                     if (ctx.ByWorn.ContainsKey(file) || ctx.BeadByWorn.ContainsKey(file) || string.Equals(file, extras.BodyMesh, StringComparison.OrdinalIgnoreCase)) continue;
                     int cls = part.Record is null ? 0 : Math.Clamp(part.Record.GetInt("class", 0), 0, 3), mat = part.Record is null ? 0 : Math.Clamp(part.Record.GetInt("material type", 0), 0, 3);
                     float factor = GluteTransfer.Factor(cls, mat);
-                    if (GluteTransfer.CopyFor(wp, extras, ext, factor, out bool rigid) is { } gpath) ctx.GluteByWorn[file] = gpath;
-                    if (rigid) { ctx.GluteRigidCap = true; Leaf.LogRule("glute rigid " + file, $"LEAF glute: rigid layer '{file}' over the glutes (class {cls}, material {mat}): the spring capped at {GluteTransfer.RigidCap} for this look"); }
+                    string curPath = wp;
+                    if (extras.Glute >= 0)
+                    {
+                        if (GluteTransfer.CopyFor(curPath, extras, ext, factor, out bool rigid) is { } gpath) { ctx.GluteByWorn[file] = gpath; curPath = gpath; }
+                        if (rigid) { ctx.GluteRigidCap = true; Leaf.LogRule("glute rigid " + file, $"LEAF glute: rigid layer '{file}' over the glutes (class {cls}, material {mat}): the spring capped at {GluteTransfer.RigidCap} for this look"); }
+                    }
+                    if (extras.Belly >= 0)
+                    {
+                        if (BellyTransfer.CopyFor(curPath, extras, ext, factor, out bool bRigid) is { } bpath) ctx.GluteByWorn[file] = bpath;
+                        if (bRigid) { ctx.BellyRigidCap = true; Leaf.LogRule("belly rigid " + file, $"LEAF belly: rigid layer '{file}' over the belly (class {cls}, material {mat}): the spring capped at {BellyTransfer.RigidCap} for this look"); }
+                    }
                 }
             __result = ext.Rig;
             Leaf.LogRule("R1", Strings.Format("log.r1", ctx.WornName, skelName, ext.Nb, ext.Nc, ext.Rig.BoneCount));

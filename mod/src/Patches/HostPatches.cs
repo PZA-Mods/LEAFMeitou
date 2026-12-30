@@ -58,7 +58,7 @@ public static class HostPatches
             TitleWind.Update(TitleCameraForward(__instance));   // the title's 20 mph wind, screen-right (user 2026-11-17)
             TitleWind.Tick();   // the title 5 s line
             Interlocked.Increment(ref TitleFills);
-            if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); BellyConfig.Set(st.BellySpring); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("title fill prefix", e); }
@@ -138,7 +138,7 @@ public static class HostPatches
                 Wind.Tick(__instance);   // WP-C: the game's wind, once a game frame (installs ClothChar / CapeChar.WorldWind)
             }
             if (!s_registered && GameAccess.HostDevConsoleHost?.Invoke(__instance) is { } dch && GameAccess.ConsoleHostRegistered?.Invoke(dch) == true) Register(dch);
-            if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
+            if (LeafMod.Settings is { } st) { Garments.NewCapes = st.NewCapes; ChestConfig.Set(st.ChestSpring, st.ChestPreset, st.ChestSide, st.ChestTilt, st.ChestIn); GluteConfig.Set(st.GluteSpring, st.AutoTails, st.GluteHivers); BellyConfig.Set(st.BellySpring); NudeConfig.Set(st.NudeTest); PartConfig.Set(st.BodyPart); PartConfig.SetCensor(st.Censor); HairConfig.Set(st.HairPhysics, st.HairBeards, st.HairCohesion, st.HairBangs, st.HairDrag, st.HairCurveUpgrade); SpeedCut.Set(st.PhysicsWhenSpedUp); Garments.Backpacks = st.BackpackTassels; Garments.HeadTails = st.HeadTails; Lod.SetScope(st.ClothOn); Lod.SetCap(st.UncapSimulated, st.MaxSimulatedChars); }
             Report.Tick();
         }
         catch (Exception e) { Leaf.Exception("draw-list fill prefix", e); }

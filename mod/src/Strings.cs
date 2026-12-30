@@ -79,6 +79,8 @@ public static partial class Strings
         public const string GluteLabel = "Glute spring";
         public const string GluteHiversLabel = "Glute spring on Hivers";
         public const string GluteHiversHint = "Include Hive races (Hive Prince, Worker Drone, Soldier Drone, Queen, Fogmen) when Glute spring is on. Off by default. Applies after re-equipping or loading.";
+        public const string BellyLabel = "Belly spring";
+        public const string BellyHint = "The belly gets a soft spring, the way the chest and glutes do. Automatically scales with Body Sliders / look bulges. Off by default. Applies after re-equipping or loading. Snug tops follow it; plate stays rigid.";
         public const string HairLabel = "Hair physics";
         public const string HairHint = "Long hair, pony tails and braids swing from the head and rest against the head, neck and shoulders; short cuts stay as they are. On (Natural) by default. Applies after re-equipping or loading.";
         public const string HairBeardsLabel = "Beards sway";
@@ -163,6 +165,7 @@ public static partial class Strings
         ["log.chest_release"] = "LEAF chest spring released: ragdolled (the bones follow Meitou's own pose until the body stands)",
         ["log.leafjson_pin_bad"] = "LEAF leaf.json {0}: \"pin\" / \"wrap\": {1}",
         ["log.glute_five"] = "LEAF glute 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10} anomalies={11} table full: gave place={12} refused={13} kept through active-ragdoll reactions={14} (API {15}); a look gets its glutes when it is rigged (re-equip or load after switching on)",
+        ["log.belly_five"] = "LEAF belly 5s: running={0} steps={1} offset max={2} mean={3} (0.10 = 1 cm) under a rigid layer={4} held(paused)={5} released={6} faults={7} non-finite={8} preset={9} {10} anomalies={11} table full: gave place={12} refused={13} bulged-looks={14}",
         ["log.chest_five"] = "LEAF chest 5s: running={0} steps={1} offset max={2} mean={3} caps up={4} side={5} in={6} resets={7} held(paused)={8} released={9} no-chest-rigs={10} faults={11} non-finite={12} capped={13} preset={14} {15} anomalies={16} gave place={17} kept through active-ragdoll reactions={18} (API {19})",
         ["log.sash_spec"] = "LEAF rig: weapon sash on '{0}': {1}, {2} bones, {3} links; follows the weapon's parts {4}; hang {5}",
         ["log.sash_refused"] = "LEAF weapon sash on '{0}': none ({1})",

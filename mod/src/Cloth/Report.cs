@@ -28,6 +28,7 @@ public static class Report
     static readonly double[] s_springBounds = [400, 400, 400, 400, 400, 800, 4e9];
     public static readonly CounterLedger Chest = new("chest", SpringFields, s_springBounds);
     public static readonly CounterLedger Glute = new("glute", SpringFields, s_springBounds);
+    public static readonly CounterLedger Belly = new("belly", SpringFields, s_springBounds);
 
     static long s_chestSteps, s_emptyWaits;
 
@@ -65,6 +66,22 @@ public static class Report
             Interlocked.Read(ref ActiveRagdollLink.GluteKept), ActiveRagdollLink.Found ? "found" : "not found"));
     }
 
+    static long s_bellySteps;
+
+    static void BellyLine()
+    {
+        var all = BellyChar.All().ToList();
+        var t = Belly.Totals(all.Select(c => c.Book));
+        if (all.Count == 0 && t[0] == 0 && BellyChar.Releases == 0 && BellyChar.Faults == 0) return;
+        long steps = t[0], offN = t[5]; double offSum = t[6] / 1e6;
+        float offMax = all.Count > 0 ? all.Max(c => c.OffMaxSeen) : 0f;
+        int capped = all.Count(c => c.Capped);
+        long d = steps - s_bellySteps; s_bellySteps = steps;
+        Leaf.Log(Strings.Format("log.belly_five", all.Count(c => !c.Off), $"{steps} (+{d})", offMax.ToString("0.000", Inv),
+            (offN > 0 ? offSum / offN : 0).ToString("0.000", Inv), capped, BellyChar.Held, BellyChar.Releases, BellyChar.Faults, BellyChar.NonFinite,
+            BellyConfig.Preset, BellyConfig.On ? "on" : "OFF (setting)", Belly.Anomalies, BellyChar.Evicted, BellyChar.Refused, LookBulgeLink.LooksWithBulges));
+    }
+
     static long s_sashSteps;
 
     /// <summary>The weapon sash's 5 s line (2026-11-30): wielders, steps, how often the sash followed a shown weapon part or was folded away.</summary>
@@ -86,6 +103,7 @@ public static class Report
         LeafTime.Line();
         ChestLine();
         GluteLine();
+        BellyLine();
         SashLine();
         var all = ClothTable.All().ToList();
         if (all.Count == 0 && RigPatches.ExtBuilds == 0) return;   // silent until a LEAF look exists
