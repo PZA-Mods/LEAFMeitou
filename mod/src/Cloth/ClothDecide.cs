@@ -296,10 +296,10 @@ public static class ClothDecide
         bool force = word == LeafJsonRules.Word.Force;
         if (!k.BoneRoute) return new(ClothKind.Skip, "LEAF.ini: not the bone route (" + k + ")");
         if (wornPath is null) return new(ClothKind.Skip, "worn mesh file not found");
-        // 2b. leaf.json "drape" with the New cape rigs setting on (2026-12-24): the named capes get the drape recipe, always as cloth: the rigid
-        // test, the armour class and the 10% looseness gate are about today's rig (the Cartels poncho reads as rigid, the capes as barely loose)
-        int drape = Patches.Garments.NewCapes ? LeafJsonRules.DrapeOf(rule) : 0;
-        if (drape > 0) return new(ClothKind.Cloth, $"leaf.json \"drape\": \"{rule!.Drape}\": the new cape rig (Settings > Mods, New cape rigs), feel cloth, " + (drape == 4 ? "rides the legs" : "cloak sheet"), 0, 0, RuleFrom: from, ForceSheet: drape != 4, Drape: drape);
+        // 2b. leaf.json "drape": active when New cape rigs is on, or when the entry also sets "autocloth": true (graduated from the test toggle,
+        // 2026-12-30, Wheatstraw Cape): the named capes get the drape recipe, always as cloth (rigid test, armour class and 10% gate are for today's rig)
+        int drape = (Patches.Garments.NewCapes || rule?.AutoCloth == true) ? LeafJsonRules.DrapeOf(rule) : 0;
+        if (drape > 0) return new(ClothKind.Cloth, $"leaf.json \"drape\": \"{rule!.Drape}\"" + (rule.AutoCloth == true ? ": drape recipe" : ": the new cape rig (Settings > Mods, New cape rigs)") + ", feel cloth, " + (drape == 4 ? "rides the legs" : "cloak sheet"), 0, 0, RuleFrom: from, ForceSheet: drape != 4, Drape: drape);
         byte[] meshBytes = File.ReadAllBytes(wornPath);
         var mesh = OgreMeshReader.Read(meshBytes);
         // 3. rigid accessory / pack
