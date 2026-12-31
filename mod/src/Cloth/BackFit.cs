@@ -20,7 +20,19 @@ public static class BackFit
     /// <summary>A back further out than this (x the trunk's height, thigh to neck) is not clothing on a back. Dropped, logged.</summary>
     public const float MaxDepth = 0.75f;
     static readonly string[] s_trunk = ["Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"];
-    static readonly ConcurrentDictionary<string, (Vector3 P, int Bone)[]> s_points = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<(string Path, int BoneCount), (Vector3 P, int Bone)[]> s_points = new(PointsKeyComparer.Instance);
+
+    /// <summary>Case-insensitive path comparison on the tuple key without allocating a concatenated string per lookup.</summary>
+    sealed class PointsKeyComparer : IEqualityComparer<(string Path, int BoneCount)>, System.Collections.IEqualityComparer
+    {
+        public static readonly PointsKeyComparer Instance = new();
+        public bool Equals((string Path, int BoneCount) x, (string Path, int BoneCount) y) =>
+            x.BoneCount == y.BoneCount && string.Equals(x.Path, y.Path, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((string Path, int BoneCount) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Path), obj.BoneCount);
+        bool System.Collections.IEqualityComparer.Equals(object? x, object? y) => x is ValueTuple<string, int> a && y is ValueTuple<string, int> b && Equals((a.Item1, a.Item2), (b.Item1, b.Item2));
+        int System.Collections.IEqualityComparer.GetHashCode(object obj) => obj is ValueTuple<string, int> k ? GetHashCode((k.Item1, k.Item2)) : 0;
+    }
 
     /// <summary>The shapes for these worn meshes on this body; empty (why) when the skeleton or the meshes do not allow it.</summary>
     public static LeafBoneCap[] Of(IEnumerable<string> paths, SkeletonRig body, out string why)
@@ -30,7 +42,7 @@ public static class BackFit
         if (trunk.Any(b => b is null) || body.Handle("Bip01 Neck") is not { } neck || body.Handle("Bip01 L Thigh") is not { } lt || body.Handle("Bip01 R Thigh") is not { } rt
             || body.Handle("Bip01 L Calf") is not { } lc || body.Handle("Bip01 R Calf") is not { } rc) { why = "not a human skeleton"; return []; }
         var points = new List<(Vector3 P, int Bone)>();
-        foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase)) points.AddRange(s_points.GetOrAdd(path + "|" + body.BoneCount, _ => Points(path)));
+        foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase)) points.AddRange(PointsCached(path, body.BoneCount));
         float hip = 0.5f * (body.BindPosition[lt].Y + body.BindPosition[rt].Y), tall = body.BindPosition[neck].Y - hip;
         if (!(tall > 0.5f && tall < 100f)) { why = "no trunk"; return []; }
         var caps = new List<LeafBoneCap>(); var notes = new List<string>();
@@ -78,8 +90,18 @@ public static class BackFit
 
     static float Part(IEnumerable<float> v, float q) { var s = v.Order().ToArray(); return s[(int)(q * (s.Length - 1))]; }
 
+    /// <summary>Cached points for an on-disk mesh only: OnDisk is checked BEFORE s_points so unique run-time mesh names never enter the cache.</summary>
+    internal static (Vector3 P, int Bone)[] PointsCached(string path, int boneCount)
+    {
+        if (RunTimeMesh.OnDisk(path) is null) return Points(path);   // uncached; Points returns [] for non-disk paths
+        var key = (Path: path, BoneCount: boneCount);
+        if (s_points.TryGetValue(key, out var hit)) return hit;
+        return s_points.GetOrAdd(key, static k => Points(k.Path));
+    }
+
     static (Vector3, int)[] Points(string path)
     {
+        if (RunTimeMesh.OnDisk(path) is null) return [];
         try
         {
             var to = new List<(Vector3, int)>();

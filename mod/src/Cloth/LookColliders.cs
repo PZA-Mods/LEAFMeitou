@@ -9,7 +9,9 @@
 //     (leaf_capsule_from_box; no collider when the box is not sane, F85), through the part's Offset and the attach bone's bind pose.
 // Every garment driver of the look (not a pack's own tassel driver) gets them, filtered by LeafLive.Current.Backpack / Weapons, again whenever
 // those change or the driver is new. Every rule logs (the look's capsule list once; a refusal; the 5 s pushes line).
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -18,6 +20,9 @@ using Meitou.Data.Ogre;
 using PZA.LEAF.Meitou.Native;
 
 namespace PZA.LEAF.Meitou.Cloth;
+
+/// <summary>Value-type key for a look's extra capsule set and toggle state (avoids boxing tuples per frame).</summary>
+public readonly record struct ExtraCapsKey(LookCaps? Caps, bool Backpack, bool Weapons, bool IsSet);
 
 public sealed record LookCaps(LeafBoneCap[] Caps, string Summary)
 {
@@ -28,16 +33,60 @@ public sealed record LookCaps(LeafBoneCap[] Caps, string Summary)
 public static class LookColliders
 {
     static readonly ConditionalWeakTable<object, LookCaps> s_byAsset = new();
+    static readonly ConcurrentDictionary<string, byte[]?> s_skelCache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<(string Path, string SkelPath, int Bones), (LeafBoneCap[] Caps, string Why)> s_packCache = new(PackKeyComparer.Instance);
+    static readonly ConcurrentDictionary<string, WeaponBox?> s_weaponBoxCache = new(StringComparer.OrdinalIgnoreCase);
     static readonly string[] s_weaponPoints = ["back", "back2", "hip"];
     public static int Looks, Applied, Refused;
 
+    internal readonly record struct WeaponBox(Vector3 Min, Vector3 Max);
+
+    /// <summary>Case-insensitive path comparison on the tuple key without allocating lowercased strings.</summary>
+    sealed class PackKeyComparer : IEqualityComparer<(string Path, string SkelPath, int Bones)>, System.Collections.IEqualityComparer
+    {
+        public static readonly PackKeyComparer Instance = new();
+        public bool Equals((string Path, string SkelPath, int Bones) x, (string Path, string SkelPath, int Bones) y) =>
+            string.Equals(x.Path, y.Path, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.SkelPath, y.SkelPath, StringComparison.OrdinalIgnoreCase)
+            && x.Bones == y.Bones;
+        public int GetHashCode((string Path, string SkelPath, int Bones) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Path), StringComparer.OrdinalIgnoreCase.GetHashCode(obj.SkelPath), obj.Bones);
+        bool System.Collections.IEqualityComparer.Equals(object? x, object? y) => x is ValueTuple<string, string, int> a && y is ValueTuple<string, string, int> b && Equals((a.Item1, a.Item2, a.Item3), (b.Item1, b.Item2, b.Item3));
+        int System.Collections.IEqualityComparer.GetHashCode(object obj) => obj is ValueTuple<string, string, int> k ? GetHashCode((k.Item1, k.Item2, k.Item3)) : 0;
+    }
+
     public static LookCaps? Of(object asset) => s_byAsset.TryGetValue(asset, out var c) ? c : null;
+
+    internal static byte[]? ReadSkelCached(string? bodySkelPath)
+    {
+        // OnDisk BEFORE the cache: non-disk / run-time skeleton names never enter the long-lived cache.
+        if (RunTimeMesh.OnDisk(bodySkelPath) is not { } path) return null;
+        if (s_skelCache.TryGetValue(path, out var hit)) return hit;
+        byte[]? bytes = null;
+        try { bytes = File.ReadAllBytes(path); } catch { bytes = null; }
+        if (bytes is null) return null;
+        return s_skelCache.GetOrAdd(path, bytes);
+    }
+
+    internal static (LeafBoneCap[] Caps, string Why) PackCapsCached(string path, string? bodySkelPath, byte[]? skelBytes, int boneCount)
+    {
+        // Non-disk mesh names are never put into s_packCache (they compute directly; PackCaps returns empty for non-disk paths).
+        if (RunTimeMesh.OnDisk(path) is not { } diskPath)
+        {
+            var uncached = PackCaps(path, skelBytes, boneCount, out string whyU);
+            return (uncached, whyU);
+        }
+        string skelKey = skelBytes is not null ? (RunTimeMesh.OnDisk(bodySkelPath) ?? "") : "";
+        var key = (Path: diskPath, SkelPath: skelKey, Bones: boneCount);
+        if (s_packCache.TryGetValue(key, out var hit)) return hit;
+        var got = PackCaps(diskPath, skelBytes, boneCount, out string why);
+        return s_packCache.GetOrAdd(key, (got, why));
+    }
 
     /// <summary>Build postfix (render thread): the look's capsules, from its parts (CharacterAppearance) and the asset's bone-attached parts.</summary>
     public static void Build(object asset, CharacterAppearance look, CharacterRigs rigs, ExtRig ext, string? bodySkelPath)
     {
-        byte[]? skelBytes = null;
-        try { if (bodySkelPath is not null && File.Exists(bodySkelPath)) skelBytes = File.ReadAllBytes(bodySkelPath); } catch { skelBytes = null; }
+        byte[]? skelBytes = ReadSkelCached(bodySkelPath);
         var caps = new List<LeafBoneCap>();
         var notes = new List<string>();
         var inv = CultureInfo.InvariantCulture;
@@ -49,7 +98,7 @@ public static class LookColliders
             if (part.Mode != AttachMode.SharedSkeleton || !ClothDecide.IsPack(part)) continue;
             string file = Path.GetFileName(part.Mesh);
             if (rigs.FindMesh(part.Mesh) is not { } path) { notes.Add($"pack {file}: mesh not found"); continue; }
-            var got = PackCaps(path, skelBytes, body.BoneCount, out string why);
+            var (got, why) = PackCapsCached(path, bodySkelPath, skelBytes, body.BoneCount);
             if (got.Length == 0) { notes.Add($"pack {file}: none ({why})"); continue; }
             foreach (var pc in got) if (caps.Count < LeafCore.MaxExtraCaps) caps.Add(pc);
             notes.Add($"pack {file}: {got.Length} on {Bone(body, got[0].Bone)}, r {string.Join("/", got.Select(g => g.R.ToString("0.##", inv)))}");
@@ -100,13 +149,13 @@ public static class LookColliders
     {
         var lc = Of(asset);
         var feel = LeafLive.Current;
+        var key = new ExtraCapsKey(lc, feel.Backpack, feel.Weapons, true);
         foreach (var cc in drivers)
         {
             if (cc is null || cc.Seg.Cloth.Pack) continue;   // a pack's tassels already collide with their own bag
-            var key = (lc, feel.Backpack, feel.Weapons);
-            if (Equals(cc.ExtraKey, key)) continue;
+            if (cc.HasExtraCaps(key)) continue;
             var want = lc is null ? [] : lc.Caps.Where(c => c.Kind == LeafCore.BoneCapClothes || (c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons)).ToArray();
-            if (cc.SetExtraCaps(want, key)) Interlocked.Increment(ref Applied); else Interlocked.Increment(ref Refused);
+            if (cc.SetExtraCapsCore(want, key)) Interlocked.Increment(ref Applied); else Interlocked.Increment(ref Refused);
         }
     }
 
@@ -115,6 +164,7 @@ public static class LookColliders
     /// <summary>The plugin's pack capsules for one worn pack (leaf_pack_bag_caps = PackBagCaps), only for a rigid pack (DominanceOf), as the plugin.</summary>
     public static unsafe LeafBoneCap[] PackCaps(string path, byte[]? bodySkel, int nb, out string why)
     {
+        if (RunTimeMesh.OnDisk(path) is null) { why = "mesh file not on disk"; return []; }
         byte[] bytes = File.ReadAllBytes(path);
         if (!LeafCore.Decide(bytes, null, out var info, out string err)) { why = "mesh: " + err; return []; }
         if (info.Rigid == 0) { why = "not rigid (the plugin's pack test)"; return []; }
@@ -161,16 +211,35 @@ public static class LookColliders
     }
 
     /// <summary>A stowed weapon: the mesh's box, its longest axis as the capsule, through the part Offset and the bone's bind pose (model bind).</summary>
+    internal static WeaponBox? WeaponBoxCached(string path)
+    {
+        // OnDisk BEFORE the cache: unique run-time mesh names are computed directly (uncached) and never stored in s_weaponBoxCache.
+        if (RunTimeMesh.OnDisk(path) is not { } diskPath) return BoxOfFile(path);
+        if (s_weaponBoxCache.TryGetValue(diskPath, out var hit)) return hit;
+        var box = BoxOfFile(diskPath);
+        return s_weaponBoxCache.GetOrAdd(diskPath, box);
+    }
+
+    static WeaponBox? BoxOfFile(string path)
+    {
+        try
+        {
+            if (RunTimeMesh.OnDisk(path) is null) return null;
+            var m = OgreMeshReader.Read(File.ReadAllBytes(path));
+            Vector3 lo = new(float.MaxValue), hi = new(float.MinValue); int n = 0;
+            foreach (var (pos, _) in Blocks(m)) foreach (var v in pos) { lo = Vector3.Min(lo, v); hi = Vector3.Max(hi, v); n++; }
+            return n == 0 ? null : new WeaponBox(lo, hi);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or IndexOutOfRangeException or EndOfStreamException or OgreFormatException) { return null; }
+    }
+
     public static unsafe (LeafBoneCap Cap, float Len)? WeaponCap(string path, int bone, Matrix4x4 offset, SkeletonRig body)
     {
-        var m = OgreMeshReader.Read(File.ReadAllBytes(path));
-        Vector3 lo = new(float.MaxValue), hi = new(float.MinValue); int n = 0;
-        foreach (var (pos, _) in Blocks(m)) foreach (var p in pos) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); n++; }
-        if (n == 0) return null;
+        if (WeaponBoxCached(path) is not { } bx) return null;
         // the plugin's rule (CapsuleFromBox): ends on the box faces along its longest side, r = half the middle side clamped to [0.4, 2.0];
         // not sane (NaN, inverted, > 100 units, a point) -> no collider (F85). Ends come back in the mesh's own frame.
         float* bmin = stackalloc float[3], bmax = stackalloc float[3], ea = stackalloc float[3], eb = stackalloc float[3]; float r;
-        bmin[0] = lo.X; bmin[1] = lo.Y; bmin[2] = lo.Z; bmax[0] = hi.X; bmax[1] = hi.Y; bmax[2] = hi.Z;
+        bmin[0] = bx.Min.X; bmin[1] = bx.Min.Y; bmin[2] = bx.Min.Z; bmax[0] = bx.Max.X; bmax[1] = bx.Max.Y; bmax[2] = bx.Max.Z;
         if (LeafCore.leaf_capsule_from_box(bmin, bmax, ea, eb, &r) != LeafCore.Ok) return null;
         var bind = Matrix4x4.CreateScale(body.BindScale[bone]) * Matrix4x4.CreateFromQuaternion(Quaternion.Inverse(body.BindRotationInverse[bone]))
                    * Matrix4x4.CreateTranslation(body.BindPosition[bone]);
@@ -184,9 +253,22 @@ public static class LookColliders
         return (cap, Vector3.Distance(a, b));
     }
 
-    // CharacterAsset.Parts (internal AssetPart: Label, Bone, Offset) by reflection, read once per look build.
-    static FieldInfoCache? s_parts;
-    sealed record FieldInfoCache(System.Reflection.FieldInfo Parts, System.Reflection.FieldInfo Label, System.Reflection.FieldInfo Bone, System.Reflection.FieldInfo Offset);
+    // CharacterAsset.Parts (internal AssetPart: Label, Bone, Offset), compiled once per type to avoid per-part FieldInfo boxing.
+    static PartAccess? s_parts;
+    sealed record PartAccess(
+        Func<object, System.Collections.IEnumerable?> Parts,
+        Func<object, string?> Label,
+        Func<object, int> Bone,
+        Func<object, Matrix4x4> Offset);
+
+    static Func<object, T> FieldGetter<T>(Type owner, System.Reflection.FieldInfo? field, T fallback)
+    {
+        if (field is null) return _ => fallback;   // missing field: safe fallback once, never re-compile or throw on every look build
+        var p = Expression.Parameter(typeof(object), "o");
+        Expression body = Expression.Field(Expression.Convert(p, owner), field);
+        if (body.Type != typeof(T)) body = Expression.Convert(body, typeof(T));
+        return Expression.Lambda<Func<object, T>>(body, p).Compile();
+    }
 
     static List<(object Obj, string Label, int Bone, Matrix4x4 Offset)> AssetParts(object asset)
     {
@@ -195,15 +277,20 @@ public static class LookColliders
         {
             if (s_parts is null)
             {
-                var pf = AccessTools.Field(asset.GetType(), "Parts");
+                var assetType = asset.GetType();
+                var pf = AccessTools.Field(assetType, "Parts");
                 var apType = pf?.FieldType.GetGenericArguments().FirstOrDefault();
                 if (pf is null || apType is null) return list;
-                s_parts = new FieldInfoCache(pf, AccessTools.Field(apType, "Label"), AccessTools.Field(apType, "Bone"), AccessTools.Field(apType, "Offset"));
+                s_parts = new PartAccess(
+                    FieldGetter<System.Collections.IEnumerable?>(assetType, pf, null),
+                    FieldGetter<string?>(apType, AccessTools.Field(apType, "Label"), null),
+                    FieldGetter<int>(apType, AccessTools.Field(apType, "Bone"), -1),
+                    FieldGetter<Matrix4x4>(apType, AccessTools.Field(apType, "Offset"), Matrix4x4.Identity));
             }
-            if (s_parts.Parts.GetValue(asset) is System.Collections.IEnumerable parts)
+            if (s_parts.Parts(asset) is { } parts)
                 foreach (var ap in parts)
                     if (ap is not null)
-                        list.Add((ap, (string)s_parts.Label.GetValue(ap)!, (int)s_parts.Bone.GetValue(ap)!, (Matrix4x4)s_parts.Offset.GetValue(ap)!));
+                        list.Add((ap, s_parts.Label(ap)!, s_parts.Bone(ap), s_parts.Offset(ap)));
         }
         catch (Exception e) { Leaf.Exception("look colliders: asset parts", e); }
         return list;

@@ -31,8 +31,15 @@ public static class RopeGame
     public static string Why = "not started";
 
     // ---- the frame's plan (render thread)
-    static List<RopeSpec> s_plan = new();
-    static volatile HashSet<long> s_wanted = new();
+    static readonly List<RopeSpec> s_emptyPlan = [];
+    static readonly HashSet<long> s_emptyWanted = [];
+    static readonly Dictionary<long, bool> s_kickMap = new();
+    static readonly List<string> s_dropKeys = [];
+    static object? s_lastSnap;
+    static int s_lastMaxRopes;
+    static bool s_lastNoCandidates;   // true only when the last full scan found zero candidates before s_eye / s_noAuto filtering
+    static List<RopeSpec> s_plan = s_emptyPlan;
+    static volatile HashSet<long> s_wanted = s_emptyWanted;
     static readonly Dictionary<long, RopeFacts> s_facts = new();
     static readonly Dictionary<string, Live> s_live = new(StringComparer.Ordinal);
     static double s_lastTime = double.NaN;
@@ -44,6 +51,7 @@ public static class RopeGame
     {
         public required RopeSpec Spec;
         public required Rope Rope;
+        public required string DrawKey;
         public int Count;       // drawn pieces (kept steady: a new count makes Meitou's instances again)
         public bool Seen;
     }
@@ -138,6 +146,23 @@ public static class RopeGame
 
     // ================================================================ 1: the plan
     static readonly List<RopeFacts> s_factList = new();
+
+    /// <summary>True when the snapshot has any rope candidate BEFORE s_eye / s_noAuto filtering: an occupied cage, or a non-animal
+    /// shackled or carried character. Index loops over IReadOnlyList (no boxed enumerators, zero allocation).</summary>
+    internal static bool HasAnyCandidate(global::Meitou.Simulation.WorldSnapshot snap)
+    {
+        var cages = snap.Cages;
+        for (int i = 0; i < cages.Count; i++)
+            if (!cages[i].Occupant.IsNone) return true;
+        var chars = snap.Characters;
+        for (int i = 0; i < chars.Count; i++)
+        {
+            var c = chars[i];
+            if (!c.Animal && (c.Shackled || !c.CarriedBy.IsNone)) return true;
+        }
+        return false;
+    }
+
     static void FillPrefix(object __instance)
     {
         if (!On || !Leaf.On) return;
@@ -151,11 +176,34 @@ public static class RopeGame
             if (LeafMod.Settings is { } st)
             {
                 Rules.MaxRopes = SettingsCap(st.MaxRopes);
-                if (!st.Ropes) { s_plan = new(); s_wanted = new(); return; }
+                if (!st.Ropes) { s_plan = s_emptyPlan; s_wanted = s_emptyWanted; s_lastSnap = null; s_lastNoCandidates = false; return; }
             }
-            s_factList.Clear(); s_facts.Clear();
-            foreach (var c in session.CurrentSnapshot.Characters)
+            var snap = session.CurrentSnapshot;
+            if (GameAccess.HostCamera?.Invoke(__instance) is { } cam && GameAccess.CameraEye is { } eyeOf) s_eye = eyeOf(cam);
+            // Reuse the world-empty plan on an unchanged snapshot only when the world scan itself found zero candidates (s_lastNoCandidates).
+            // A plan that is empty only because s_eye or s_noAuto filtered candidates (s_lastNoCandidates == false) falls through to re-plan,
+            // so a paused camera pan, Auto(..., true) or an s_noAuto toggle never reuses a stale empty plan.
+            if (ReferenceEquals(snap, s_lastSnap) && s_lastNoCandidates && s_api.IsEmpty && s_lastMaxRopes == Rules.MaxRopes)
             {
+                Interlocked.Increment(ref s_frame);
+                return;
+            }
+            if (s_api.IsEmpty && !HasAnyCandidate(snap))
+            {
+                s_plan = s_emptyPlan;
+                s_wanted = s_emptyWanted;
+                s_lastSnap = snap;
+                s_lastMaxRopes = Rules.MaxRopes;
+                s_lastNoCandidates = true;   // set only in this genuine zero-candidate branch
+                Interlocked.Increment(ref s_frame);
+                return;
+            }
+            s_lastNoCandidates = false;      // candidates (or API ropes) exist: rebuild the full plan below
+            s_factList.Clear(); s_facts.Clear();
+            var chars = snap.Characters;
+            for (int i = 0; i < chars.Count; i++)
+            {
+                var c = chars[i];
                 var f = new RopeFacts
                 {
                     Id = GameAccess.IdNumber(c.Id.Slot, unchecked((uint)c.Id.Generation)), Squad = c.SquadId, Faction = c.Faction,
@@ -165,14 +213,19 @@ public static class RopeGame
                 };
                 s_factList.Add(f); s_facts[f.Id] = f;
             }
-            if (GameAccess.HostCamera?.Invoke(__instance) is { } cam && GameAccess.CameraEye is { } eyeOf) s_eye = eyeOf(cam);
             s_cages.Clear();
-            foreach (var cg in session.CurrentSnapshot.Cages)
+            var cages = snap.Cages;
+            for (int i = 0; i < cages.Count; i++)
+            {
+                var cg = cages[i];
                 if (!cg.Occupant.IsNone)
                     s_cages.Add(new RopeCage(GameAccess.IdNumber(cg.Occupant.Slot, unchecked((uint)cg.Occupant.Generation)), cg.Position, cg.Yaw, Restrains(cg.Record)));
+            }
             HashSet<long>? noAuto = s_noAuto.IsEmpty ? null : s_noAuto.Where(kv => !kv.Value.IsEmpty).Select(kv => kv.Key).ToHashSet();
             s_plan = RopeRules.Decide(s_factList, s_api.Values, s_eye, Rules, out var anchors, s_cages, noAuto);
-            s_wanted = new HashSet<long>(anchors);
+            s_wanted = anchors.Count == 0 ? s_emptyWanted : new HashSet<long>(anchors);
+            s_lastSnap = snap;
+            s_lastMaxRopes = Rules.MaxRopes;
             Interlocked.Increment(ref s_frame);
         }
         catch (Exception e) { Leaf.Exception("ropes plan", e); }
@@ -289,9 +342,11 @@ public static class RopeGame
             if (SpeedCut.Off) dt = 0f;   // physics while sped up: the ropes follow their ends with no time passing (one sweep, no velocity: no snap at 1x)
             s_lastTime = now;
             long frame = Interlocked.Read(ref s_frame);
+            if (s_plan.Count == 0 && s_live.Count == 0 && s_bones.IsEmpty && s_kicks.IsEmpty) return;
 
-            var kicks = new Dictionary<long, bool>();
-            while (s_kicks.TryDequeue(out var k)) kicks[k.Id] = kicks.GetValueOrDefault(k.Id) || k.Success;
+            if (s_kickMap.Count > 0) s_kickMap.Clear();
+            while (s_kicks.TryDequeue(out var k)) s_kickMap[k.Id] = s_kickMap.GetValueOrDefault(k.Id) || k.Success;
+            var kicks = s_kickMap;
 
             foreach (var l in s_live.Values) l.Seen = false;
             foreach (var spec in s_plan)
@@ -299,7 +354,7 @@ public static class RopeGame
                 if (!Anchor(spec.A, frame, out var a, out float ga) || !Anchor(spec.B, frame, out var b, out float gb)) { MissingBone++; continue; }
                 if (!s_live.TryGetValue(spec.Key, out var live) || live.Spec != spec)
                 {
-                    live = new Live { Spec = spec, Rope = new Rope(RopeRules.ParamsFor(spec)) };
+                    live = new Live { Spec = spec, Rope = new Rope(RopeRules.ParamsFor(spec)), DrawKey = "rope/" + spec.Key };
                     s_live[spec.Key] = live; Built++;
                 }
                 live.Seen = true;
@@ -329,13 +384,16 @@ public static class RopeGame
                 }
                 try
                 {
-                    s_draw("rope/" + spec.Key, spec.Kind == RopeKind.Chain ? s_chainMesh : s_ropeMesh, s_buf, live.Count,
+                    s_draw(live.DrawKey, spec.Kind == RopeKind.Chain ? s_chainMesh : s_ropeMesh, s_buf, live.Count,
                         spec.Kind == RopeKind.Chain ? ChainTint : RopeTint);
                     Interlocked.Increment(ref Drawn); Interlocked.Add(ref Pieces, live.Count);
                 }
                 catch (Exception e) { Interlocked.Increment(ref DrawErrors); if (DrawErrors < 5) Leaf.Exception("ropes draw", e); }
             }
-            foreach (var key in s_live.Where(kv => !kv.Value.Seen).Select(kv => kv.Key).ToList()) { s_live.Remove(key); Dropped++; }
+            s_dropKeys.Clear();
+            foreach (var kv in s_live)
+                if (!kv.Value.Seen) s_dropKeys.Add(kv.Key);
+            for (int i = 0; i < s_dropKeys.Count; i++) { s_live.Remove(s_dropKeys[i]); Dropped++; }
             // every 10 s of real time while ropes are about: one line (what the rules fired, what was drawn, the solver's falsifiers)
             long ms = Environment.TickCount64;
             if (ms - s_lastLine > 10_000 && (s_live.Count > 0 || Built > 0))
@@ -347,7 +405,9 @@ public static class RopeGame
                     Leaf.Log($"LEAF ropes geometry {l0.Spec.Key}: ends {pts[0]} {pts[^1]}, middle {pts[pts.Length / 2]} (show {l0.Rope.Show}), eye {s_eye}, moving sets {MovingSets()}");
                 }
             }
-            foreach (var id in s_bones.Keys) if (!s_wanted.Contains(id)) s_bones.TryRemove(id, out _);
+            if (!s_bones.IsEmpty)
+                foreach (var kv in s_bones)
+                    if (!s_wanted.Contains(kv.Key)) s_bones.TryRemove(kv.Key, out _);
         }
         catch (Exception e) { Leaf.Exception("ropes step", e); }
     }
