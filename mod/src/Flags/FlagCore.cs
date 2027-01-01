@@ -15,7 +15,7 @@ public sealed record FlagShape(float Width, float Height, int Cols = 8, int Rows
     public const int MaxCols = 12, MaxRows = 12;
     static float F(float v, float lo, float hi, float def) => float.IsFinite(v) ? Math.Clamp(v, lo, hi) : def;
     /// <summary>Every field inside its legal range (junk replaced): the core never trusts its caller.</summary>
-    public FlagShape Sane() => new(F(Width, 2f, 120f, 20f), F(Height, 2f, 120f, 14f), Math.Clamp(Cols, 1, MaxCols), Math.Clamp(Rows, 1, MaxRows), F(Weight, 0.25f, 8f, 1f));
+    public FlagShape Sane() => new(F(Width, 0.5f, 120f, 20f), F(Height, 0.5f, 120f, 14f), Math.Clamp(Cols, 1, MaxCols), Math.Clamp(Rows, 1, MaxRows), F(Weight, 0.25f, 8f, 1f));
 }
 
 public sealed class FlagCloth
@@ -32,8 +32,11 @@ public sealed class FlagCloth
     float _acc, _phase;
     bool _placed;
     Quaternion _rot; Vector3 _foot;
+    Vector3 _origin, _prevFoot, _prevUp;
+    bool _moving;
 
     public long Steps, Resets, Tethered;
+    public Vector3 Origin => _origin;
 
     public FlagCloth(FlagShape shape, float phase = 0)
     {
@@ -142,6 +145,110 @@ public sealed class FlagCloth
                         if (c < Shape.Cols) { Link(i, i + _nc + 1, _dd, 0.4f, c == 0, false); Link(i + 1, i + _nc, _dd, 0.4f, false, c == 0); }
                     }
                     if (c + 2 < _nc) Link(i, i + 2, 2 * _dx, 0.04f, c == 0, false);
+                }
+        }
+        for (int r = 0; r <= Shape.Rows; r++)
+        {
+            var o = _p[Index(r, 0)];
+            for (int c = 1; c < _nc; c++)
+            {
+                int i = Index(r, c);
+                var d = _p[i] - o; float l = d.Length(), max = c * _dx;
+                if (l > max) { _p[i] = o + d * (max / l); Tethered++; }
+            }
+        }
+        for (int i = 0; i < _n; i++) { _v[i] = (_p[i] - _x[i]) / h; _x[i] = _p[i]; }
+    }
+
+    /// <summary>Advances a flag attached to a moving vehicle/mast by <paramref name="dt"/> game seconds.
+    /// Simulated in the mast's instantaneous rest frame (Galilean relativity: effective wind = <paramref name="wind"/> - <paramref name="velocity"/>,
+    /// hoist pinned at local origin along <paramref name="mastUp"/>) so fast vehicle motion never causes hoist-vs-cloth lag or crumpling,
+    /// and <see cref="Origin"/> is always <paramref name="footWorld"/> (zero detachment even on dt == 0 frames). False = bad input.</summary>
+    public bool StepMoving(Vector3 footWorld, Vector3 mastUp, Vector3 velocity, Vector3 wind, float dt)
+    {
+        if (!Fin(footWorld) || !Fin(mastUp) || !Fin(velocity) || !Fin(wind) || !float.IsFinite(dt) || dt < 0) { _placed = false; return false; }
+        float ul = mastUp.Length();
+        if (ul < 1e-3f) { _placed = false; return false; }
+        mastUp /= ul;
+
+        // Effective airflow in the mast's rest frame: world wind minus vehicle velocity
+        Vector3 effWind = wind - velocity;
+        float ws = effWind.Length();
+        if (ws > MaxWind) { effWind *= MaxWind / ws; ws = MaxWind; }
+
+        _origin = footWorld;
+        if (!_placed || !_moving || Vector3.DistanceSquared(footWorld, _prevFoot) > 60f * 60f)
+        {
+            _moving = true; _placed = true; Resets++; _acc = 0;
+            _prevFoot = footWorld; _prevUp = mastUp;
+            var fly = ws > 1e-3f ? effWind / ws : -Vector3.UnitZ;
+            fly -= Vector3.Dot(fly, mastUp) * mastUp;
+            if (fly.LengthSquared() < 1e-4f) fly = MathF.Abs(mastUp.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX;
+            fly = Vector3.Normalize(fly);
+            for (int r = 0; r <= Shape.Rows; r++)
+            {
+                var h0 = mastUp * (Shape.Height - r * _dy);
+                for (int c = 0; c < _nc; c++) { _x[Index(r, c)] = h0 + fly * (_dx * c); _v[Index(r, c)] = Vector3.Zero; }
+            }
+            for (int i = 0; i < 40; i++) SubMoving(mastUp, effWind, ws);
+        }
+        else if (dt > 0f)
+        {
+            _acc += MathF.Min(dt, MaxDt);
+            while (_acc >= SubStep) { _acc -= SubStep; SubMoving(mastUp, effWind, ws); }
+            _prevFoot = footWorld; _prevUp = mastUp;
+        }
+        foreach (var q in _x) if (!Fin(q)) { _placed = false; return false; }
+        return true;
+    }
+
+    void SubMoving(Vector3 mastUp, Vector3 effWind, float ws)
+    {
+        const float h = SubStep;
+        Steps++;
+        Normals();
+        Vector3 dir = ws > 1e-3f ? effWind / ws : -Vector3.UnitZ;
+        Vector3 side = Vector3.Cross(mastUp, dir);
+        side = side.LengthSquared() > 1e-6f ? Vector3.Normalize(side) : Vector3.UnitX;
+        float lambda = MathF.Max(Shape.Width * 1.15f, 2.2f);
+        _phase = (_phase + MathF.Tau * h * MathF.Min(0.75f * ws / lambda, 10f)) % MathF.Tau;
+        float keep = MathF.Exp(-1.6f * h), air = Air / Shape.Weight;
+        for (int r = 0; r <= Shape.Rows; r++)
+        {
+            int pin = Index(r, 0);
+            _p[pin] = mastUp * (Shape.Height - r * _dy);
+            _v[pin] = Vector3.Zero;
+            for (int c = 1; c < _nc; c++)
+            {
+                int i = pin + c;
+                float u = (float)c / Shape.Cols;
+                var v = _v[i] * keep;
+                v.Y -= Gravity * 0.65f * h;
+                float a = _phase - MathF.Tau * (c * _dx) / lambda + 0.35f * r / Shape.Rows;
+                float env = u * (0.35f + 0.65f * u);
+                var w = effWind + side * (ws * 0.22f * env * MathF.Sin(a)) + mastUp * (ws * 0.06f * env * MathF.Sin(0.73f * a + 1.1f)) - v;
+                var n = _nrm[i];
+                float wn = Vector3.Dot(w, n);
+                v += n * (wn * (1 - MathF.Exp(-0.8f * air * MathF.Abs(wn) * h)));
+                v += (w - n * wn) * (1 - MathF.Exp(-0.45f * air * ws * h));
+                float sp = v.Length();
+                if (sp > MaxSpeed) v *= MaxSpeed / sp;
+                _p[i] = _x[i] + v * h;
+            }
+        }
+        for (int k = 0; k < 10; k++)
+        {
+            for (int r = 0; r <= Shape.Rows; r++)
+                for (int c = 0; c < _nc; c++)
+                {
+                    int i = Index(r, c);
+                    if (c < Shape.Cols) Link(i, i + 1, _dx, 1f, c == 0, false);
+                    if (r < Shape.Rows)
+                    {
+                        if (c > 0) Link(i, i + _nc, _dy, 1f, false, false);
+                        if (c < Shape.Cols) { Link(i, i + _nc + 1, _dd, 0.55f, c == 0, false); Link(i + 1, i + _nc, _dd, 0.55f, false, c == 0); }
+                    }
+                    if (c + 2 < _nc) Link(i, i + 2, 2 * _dx, 0.18f, c == 0, false);
                 }
         }
         for (int r = 0; r <= Shape.Rows; r++)

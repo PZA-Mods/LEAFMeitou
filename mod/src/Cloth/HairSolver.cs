@@ -394,7 +394,7 @@ public sealed class HairSim
         for (int it = 0; it < Iter; it++)
         {
             if (Curvature > 1e-4f) CurvaturePass(h);
-            Cones();
+            Cones(caps);
             Collide(caps);
             Lengths();
         }
@@ -448,14 +448,16 @@ public sealed class HairSim
     // it while standing. Half: standing 13 (0.6.11: 559), running 20.
     const float SurfaceShare = 0.5f;
     const float TouchHold = 0.15f;                 // s a contact keeps the cones below it off, so contact that comes and goes cannot flip them on and off
-    void Cones()
+    const float TouchFade = 0.10f;                 // s over which the cone eases back in as _touch decays to 0 (prevents single-frame snaps)
+    const float ContactMargin = 0.10f;             // model units (10 mm): hysteresis band outside need so a strand resting on a capsule stays touched
+    void Cones(ReadOnlySpan<HairCap> caps)
     {
         for (int i = 0; i < _n; i++)
         {
             int p = _prevIdx[i];
             if (p < 0 || _len[i] <= 1e-6f) continue;
             if (_touch[p] > _touch[i]) _touch[i] = _touch[p];   // 0.6.13: a push in this substep's first pass frees the cones below it in the next
-            if (_touch[i] > 0) continue;
+            if (_touch[i] >= TouchFade) continue;
             var want = _ts[i] - _ts[p]; float wl = want.Length();
             var d = _x[i] - _x[p]; float dl = d.Length();
             if (wl <= 1e-6f || dl <= 1e-6f) continue;
@@ -467,9 +469,40 @@ public sealed class HairSim
             var sideN = sl > 1e-6f ? side / sl : AnyPerp(w);
             var onCone = w * _cosCone[i] + sideN * _sinCone[i];
             var to = _x[p] + onCone * dl;
+            // 2026-12-31: never shove a particle back into a collider when the cone boundary itself lies inside a capsule
+            if (InsideCollider(i, to, caps)) { _touch[i] = TouchHold; continue; }
+            if (_touch[i] > 0f)
+            {
+                float ramp = 1f - _touch[i] / TouchFade;
+                float alpha = ramp * (1f - MathF.Exp(-12f * _h));
+                var next = Vector3.Lerp(_x[i], to, alpha);
+                _xp[i] += next - _x[i];   // ease back into the cone without injecting a Verlet launch kick
+                _x[i] = next;
+                // Keep easing gently until within 1 mm of the cone boundary so _touch never drops off a cliff into a single-frame snap
+                if (Vector3.DistanceSquared(_x[i], to) > 1e-4f) _touch[i] = MathF.Max(_touch[i], _h * 1.5f);
+                ConeCaps++;
+                continue;
+            }
             Inelastic(i, _x[p] - _xp[p], to, sideN);   // the limit takes the position and the velocity past it (outward from the cone); the rest of the motion stays
             ConeCaps++;
         }
+    }
+
+    bool InsideCollider(int i, Vector3 p, ReadOnlySpan<HairCap> caps)
+    {
+        var fl = _floor[i];
+        for (int c = 0; c < caps.Length && c < fl.Length; c++)
+        {
+            float floor = fl[c];
+            if (!float.IsFinite(floor)) continue;
+            var cap = caps[c];
+            var ab = cap.B - cap.A; float l2 = ab.LengthSquared();
+            float t = l2 > 1e-12f ? Math.Clamp(Vector3.Dot(p - cap.A, ab) / l2, 0, 1) : 0;
+            var q = cap.A + ab * t;
+            float need = cap.R + floor;
+            if (Vector3.DistanceSquared(p, q) < need * need) return true;
+        }
+        return false;
     }
 
     void Collide(ReadOnlySpan<HairCap> caps)
@@ -488,7 +521,13 @@ public sealed class HairSim
                 var q = cap.A + ab * t;
                 var n = _x[i] - q; float dist = n.Length();
                 float need = cap.R + floor;
-                if (dist >= need) continue;
+                if (dist >= need)
+                {
+                    // 2026-12-31: contact hysteresis — a strand settled right on the capsule surface keeps _touch armed
+                    // instead of timing out after 0.15 s and getting slammed back into the capsule by Cones().
+                    if (_touch[i] > 0f && dist < need + ContactMargin) _touch[i] = TouchHold;
+                    continue;
+                }
                 if (dist < 1e-6f) continue;   // on the bone line itself: no direction to push (and inside a rest floor far below)
                 var to = q + n * (need / dist);
                 var vs = _cdA[c] + (_cdB[c] - _cdA[c]) * t;

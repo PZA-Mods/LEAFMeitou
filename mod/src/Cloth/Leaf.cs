@@ -32,7 +32,7 @@ public static class Leaf
     public static volatile string OffWhy = "";
     public static Action<string> LogSink = _ => { };
     public static string CoreVersion = "";
-    public static string ModVersion = "0.6.34";
+    public static string ModVersion = "0.6.35";
 
     public static string Folder = "";        // Kenshi\mods\LEAFMeitou (read-only assets: leaf.json, lang, leafcore)
     public static string DataDir = "";       // writable root for cache/ and recordings/ (Folder when writable, else LocalAppData or Temp)

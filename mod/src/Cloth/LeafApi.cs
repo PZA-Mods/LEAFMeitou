@@ -16,8 +16,76 @@ namespace PZA.LEAF.Meitou.Cloth;
 public static unsafe class LeafApi
 {
     /// <summary>The contract version (1: SailSway; 2: CapeSolver A/B toggle; 3: ropes and chains, RopeTie / RopeToPoint / RopeCut / RopeAuto; every rope call is thread-safe, any thread;
-    /// 4: a hung cloth on something that moves, TarpMeshes / TarpStep / TarpPush).</summary>
-    public const int Version = 4;
+    /// 4: a hung cloth on something that moves, TarpMeshes / TarpStep / TarpPush;
+    /// 5: a moving 2D cloth flag/pennant on a vehicle or mast, FlagMeshes / FlagStep).</summary>
+    public const int Version = 5;
+
+    // ---------------------------------------------------------------- 5: moving 2D cloth flags / pennants (vehicles, bikes, boats)
+    sealed class MovingFlag { public required Flags.FlagCloth Cloth; public double Last = double.NaN; public long Seen; }
+    static readonly Dictionary<(string Owner, string Key), MovingFlag> s_flags = [];
+    public static long FlagCalls, FlagRefused;
+    const int MaxFlags = 64;
+
+    /// <summary>
+    /// The small triangle meshes a moving cloth flag/pennant of <paramref name="cols"/> x <paramref name="rows"/> cells is drawn with
+    /// (2 * cols * rows full paths, in the order of <see cref="FlagStep"/>'s matrices), each with its UV slice of <paramref name="material"/>.
+    /// Written once into LEAF's rig cache. Null when LEAF is off or arguments are out of range.
+    /// </summary>
+    public static string[]? FlagMeshes(string owner, string material, int cols, int rows, float u0 = 0f, float v0 = 0f, float u1 = 1f, float v1 = 1f, bool mirror = false)
+    {
+        if (!Leaf.On || string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(material)
+            || cols is < 1 or > Flags.FlagShape.MaxCols || rows is < 1 or > Flags.FlagShape.MaxRows
+            || !float.IsFinite(u0 + v0 + u1 + v1)) return null;
+        try
+        {
+            var shape = new Flags.FlagShape(cols, rows, cols, rows);
+            string tag = $"{owner}_{material}_{cols}x{rows}_{(int)MathF.Round(u0 * 1000)}_{(int)MathF.Round(v0 * 1000)}_{(int)MathF.Round(u1 * 1000)}_{(int)MathF.Round(v1 * 1000)}_{(mirror ? 1 : 0)}";
+            return Flags.FlagMesh.Ensure(Path.Combine(Leaf.RigFilesDir, "flags"), new Flags.FlagDef(tag, material, shape, Vector3.Zero, u0, v0, u1, v1, mirror), shape);
+        }
+        catch (Exception e) { Interlocked.Increment(ref FlagRefused); Leaf.Exception("LeafApi.FlagMeshes", e); return null; }
+    }
+
+    /// <summary>
+    /// Advances a real 2D LEAF cloth flag/pennant pinned to a moving mast under <paramref name="owner"/> + <paramref name="key"/> and writes
+    /// its 2 * cols * rows world triangle matrices into <paramref name="into"/>. Uses simulation time (ClothClock.GameSeconds) plus LEAF's world
+    /// wind minus <paramref name="velocity"/> (relative slipstream in world units/s, 10 per m/s), so it works identically in live play, fast-forward,
+    /// and headless stepped runs. <paramref name="foot"/> is the lower hoist point in world space; <paramref name="mastUp"/> is the mast's up direction.
+    /// <paramref name="width"/> and <paramref name="height"/> are in world units (0.5..120; 10 per m); <paramref name="weight"/> 1 = flag cotton.
+    /// False = draw nothing (LEAF off or bad input). Unused flags are forgotten after 10 s. Thread-safe. Never throws.
+    /// </summary>
+    public static bool FlagStep(string owner, string key, int cols, int rows, float width, float height, float weight,
+        Vector3 foot, Vector3 mastUp, Vector3 velocity, Matrix4x4[] into)
+    {
+        if (!Leaf.On || owner is null || key is null || into is null
+            || cols is < 1 or > Flags.FlagShape.MaxCols || rows is < 1 or > Flags.FlagShape.MaxRows
+            || into.Length < 2 * cols * rows) { Interlocked.Increment(ref FlagRefused); return false; }
+        try
+        {
+            var shape = new Flags.FlagShape(width, height, cols, rows, weight).Sane();
+            lock (s_flags)
+            {
+                FlagCalls++;
+                long ms = Environment.TickCount64;
+                if (!s_flags.TryGetValue((owner, key), out var f) || f.Cloth.Shape != shape)
+                {
+                    foreach (var old in s_flags.Where(kv => ms - kv.Value.Seen > 10_000).Select(kv => kv.Key).ToList()) s_flags.Remove(old);
+                    if (s_flags.Count >= MaxFlags && !s_flags.ContainsKey((owner, key))) { FlagRefused++; return false; }
+                    s_flags[(owner, key)] = f = new() { Cloth = new(shape, Flags.FlagRules.Phase(owner + key)) };
+                }
+                double now = ClothClock.GameSeconds;
+                float dt = double.IsNaN(f.Last) ? 0f : (float)Math.Clamp(now - f.Last, 0.0, 0.25);
+                if (now < f.Last - 1.0) f.Last = now;   // a load
+                f.Last = now; f.Seen = ms;
+                if (SpeedCut.Off) dt = 0f;
+                var air = Wind.Current;
+                float mps = float.IsFinite(foot.X + foot.Z) ? MathF.Max(Wind.SpeedAt(air, foot.X, foot.Z), Flags.FlagGame.Breeze) : Flags.FlagGame.Breeze;
+                if (!f.Cloth.StepMoving(foot, mastUp, velocity, new Vector3(air.DirX, 0, air.DirZ) * (mps * 10f), dt)) { FlagRefused++; return false; }
+                Flags.FlagMesh.Matrices(f.Cloth.Points, f.Cloth.Shape, f.Cloth.Origin, into);
+                return true;
+            }
+        }
+        catch (Exception e) { Interlocked.Increment(ref FlagRefused); Leaf.Exception("LeafApi.FlagStep", e); return false; }
+    }
 
     // ---------------------------------------------------------------- 4: a hung cloth on something that moves (2026-12-24; docs/tarp.md)
     sealed class Tarp { public required Flags.TarpCloth Cloth; public double Last = double.NaN; public long Seen; }

@@ -235,7 +235,11 @@ public sealed unsafe class CapeChar
     {
         if (!(t > 0f)) return p;
         if (t > 1f) t = 1f;
-        p.StrandAirDrag += (6f - p.StrandAirDrag) * t; p.StrandMass += (2.5f - p.StrandMass) * t; p.StrandHoldBody += (StripHold - p.StrandHoldBody) * t;
+        p.StrandAirDrag += (14f - p.StrandAirDrag) * t;
+        p.StrandGravity += (0.55f - p.StrandGravity) * t;
+        p.StrandMass += (1.2f - p.StrandMass) * t;
+        p.StrandMaxBend += (42f - p.StrandMaxBend) * t;
+        p.StrandHoldBody += (StripHold - p.StrandHoldBody) * t;
         return p;
     }
     /// <summary>The same for a grid (a flag): its pull back to the modelled shape (hold &lt; 0 = LEAF's body default, 0.05) eased to 0.005, the
@@ -258,22 +262,6 @@ public sealed unsafe class CapeChar
     /// <summary>"when_down": "hang": one frame of a wearer whose cloth the state rules put away. False = this item does not hang (or cannot yet).</summary>
     public bool HangStep(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, int rule, bool simulated, float dtScale, LeafBoneCap[]? extra, object? extraKey)
     {
-        ExtraKeyArgs(extraKey, out var key, out var legacyKey, out bool isLegacy);
-        return HangExtra(bones, previous, world, rule, simulated, dtScale, extra, key, legacyKey, isLegacy);
-    }
-
-    /// <summary>Converts a legacy object? extraKey argument (null, string, tuple or boxed ExtraCapsKey) to the core's key parameters (pure).</summary>
-    internal static void ExtraKeyArgs(object? extraKey, out ExtraCapsKey key, out object? legacyKey, out bool isLegacy)
-    {
-        if (extraKey is ExtraCapsKey ek) { key = ek; legacyKey = null; isLegacy = false; }
-        else { key = default; legacyKey = extraKey; isLegacy = true; }
-    }
-
-    internal bool HangStepCore(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, int rule, bool simulated, float dtScale, LeafBoneCap[]? extra, ExtraCapsKey extraKey) =>
-        HangExtra(bones, previous, world, rule, simulated, dtScale, extra, extraKey, null, false);
-
-    bool HangExtra(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, int rule, bool simulated, float dtScale, LeafBoneCap[]? extra, ExtraCapsKey key, object? legacyKey, bool isLegacy)
-    {
         if (!_hang || Off || !FreeHang.Covers(rule)) return false;
         _hanging = true;
         double was = _tLast; float dt = _stepped ? (float)Math.Clamp(ClothClock.GameSeconds - was, 0, 0.5) : 0f;
@@ -289,7 +277,7 @@ public sealed unsafe class CapeChar
         Span<Vector3> before = stackalloc Vector3[_nc];
         for (int k = 0; k < _nc; k++) before[k] = Vector3.Transform(Ext.Rig.BindPosition[_row[k]], _last[k]);
         bool had = _wroteOnce;
-        StepExtra(bones, previous, world, dtScale, extra, key, legacyKey, isLegacy);
+        Step(bones, previous, world, dtScale, extra, extraKey);
         Interlocked.Increment(ref FreeHang.Hung);
         if (limp && had && !Off)
         {
@@ -309,17 +297,6 @@ public sealed unsafe class CapeChar
     /// <summary>The offline check: a Liveliness other than the page's (null = the page's).</summary>
     public static int? LevelForCheck;
 
-    /// <summary>One frame. bones / previous: CharState.Bones / Previous (Meitou's skin matrices, model space); world: the character's world.
-    /// extra: the look's pack / weapon capsules (model bind, by bone), set again only when extraKey changes.</summary>
-    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, object? extraKey = null)
-    {
-        ExtraKeyArgs(extraKey, out var key, out var legacyKey, out bool isLegacy);
-        StepExtra(bones, previous, world, dtScale, extra, key, legacyKey, isLegacy);
-    }
-
-    internal void StepCore(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, ExtraCapsKey extraKey) =>
-        StepExtra(bones, previous, world, dtScale, extra, extraKey, null, false);
-
     /// <summary>True when the last applied native capsule set contains a backpack capsule (pure, no allocation).</summary>
     internal static bool HasPackCaps(LeafBoneCap[]? caps)
     {
@@ -329,36 +306,84 @@ public sealed unsafe class CapeChar
         return false;
     }
 
-    /// <summary>Decides whether native extra capsules must be set now and the applied pack state after this step (pure; called by StepExtra).
-    /// Never gates on ExtraCapsKey.IsSet: an unset/default key is a real key value, distinct from the never-applied state (applied == null).
-    /// When extra is null on an unchanged key (StepFn's unchanged-key fast path), the applied pack state is kept, not cleared.</summary>
-    internal static bool ExtraCapsNeedSet(ExtraCapsBox? applied, ExtraCapsKey key, object? legacyKey, bool isLegacy, LeafBoneCap[]? extra, out bool hasPack, out ExtraCapsBox? nextBox, bool externalChange = false)
+    /// <summary>Decides whether native extra capsules must be set now and the applied pack state after this step (pure; called by Step).
+    /// Accepts a cached ExtraCapsBox (zero-alloc steady-state path from StepFn), a published legacy _extraKey reference (external re-step callers
+    /// such as Sashimono's HeldCloth), a boxed ExtraCapsKey, or any legacy key object. Never gates on ExtraCapsKey.IsSet.</summary>
+    internal static bool ExtraCapsNeedSet(ExtraCapsBox? applied, object? extraKey, LeafBoneCap[]? extra, out bool hasPack, out ExtraCapsBox? nextBox, bool externalChange = false)
     {
-        bool need = externalChange || (isLegacy
-            ? (applied is null || !applied.IsLegacy || !Equals(applied.LegacyKey, legacyKey))
-            : (applied is null || applied.IsLegacy || applied.Key != key));
-        if (!need && extra is not null)
-            need = applied!.HasPack != HasPackCaps(extra);
-        if (need)
+        if (!externalChange && applied is not null
+            && (ReferenceEquals(extraKey, applied) || (!applied.IsLegacy && extraKey is not null && ReferenceEquals(extraKey, applied.Published))))
         {
-            hasPack = HasPackCaps(extra);
-            object? published = isLegacy ? legacyKey : (key.Caps, key.Backpack, key.Weapons);
-            nextBox = isLegacy ? ExtraCapsBox.Legacy(legacyKey, hasPack, published) : ExtraCapsBox.Typed(key, hasPack, published);
+            if (extra is null || applied.HasPack == HasPackCaps(extra))
+            {
+                hasPack = applied.HasPack;
+                nextBox = null;
+                return false;
+            }
+        }
+
+        if (extraKey is ExtraCapsBox prebuilt && !prebuilt.IsLegacy)
+        {
+            bool need = externalChange || applied is null || applied.IsLegacy || applied.Key != prebuilt.Key
+                || (extra is not null && applied.HasPack != HasPackCaps(extra));
+            if (need)
+            {
+                hasPack = HasPackCaps(extra);
+                nextBox = prebuilt.HasPack == hasPack ? prebuilt : ExtraCapsBox.Typed(prebuilt.Key, hasPack, prebuilt.Published);
+                return true;
+            }
+            hasPack = applied!.HasPack;
+            nextBox = null;
+            return false;
+        }
+
+        if (extraKey is ExtraCapsKey ek)
+        {
+            bool need = externalChange || applied is null || applied.IsLegacy || applied.Key != ek
+                || (extra is not null && applied.HasPack != HasPackCaps(extra));
+            if (need)
+            {
+                hasPack = HasPackCaps(extra);
+                nextBox = ExtraCapsBox.Typed(ek, hasPack, (ek.Caps, ek.Backpack, ek.Weapons));
+                return true;
+            }
+            hasPack = applied!.HasPack;
+            nextBox = null;
+            return false;
+        }
+
+        {
+            bool need = externalChange || applied is null || !applied.IsLegacy || !Equals(applied.LegacyKey, extraKey)
+                || (extra is not null && applied.HasPack != HasPackCaps(extra));
+            if (need)
+            {
+                hasPack = HasPackCaps(extra);
+                nextBox = ExtraCapsBox.Legacy(extraKey, hasPack, extraKey);
+                return true;
+            }
+            hasPack = applied!.HasPack;
+            nextBox = null;
+            return false;
+        }
+    }
+
+    /// <summary>Lock-free check used by StepFn: returns the already-published ExtraCapsBox when native capsules are unchanged (zero allocation).</summary>
+    internal bool TryReuseExtraBox(ExtraCapsKey key, out ExtraCapsBox? box)
+    {
+        var b = _extraSlot.Current;
+        if (b is not null && !b.IsLegacy && b.Key == key && ReferenceEquals(b.Published, Volatile.Read(ref _extraKey)))
+        {
+            box = b;
             return true;
         }
-        hasPack = applied!.HasPack;
-        nextBox = null;
+        box = null;
         return false;
     }
 
-    /// <summary>Lock-free check used by StepFn to build the filtered extra array only when native capsules will change.</summary>
-    internal bool NeedsExtraCaps(ExtraCapsKey key)
-    {
-        var b = _extraSlot.Current;
-        return b is null || b.IsLegacy || b.Key != key || !ReferenceEquals(b.Published, Volatile.Read(ref _extraKey));
-    }
-
-    void StepExtra(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, ExtraCapsKey key, object? legacyKey, bool isLegacy)
+    /// <summary>One frame. bones / previous: CharState.Bones / Previous (Meitou's skin matrices, model space); world: the character's world.
+    /// extra: the look's pack / weapon capsules (model bind, by bone), set again only when extraKey changes.
+    /// Single entry point for both StepFn and HangStep so Harmony patches on CapeChar.Step always run.</summary>
+    public void Step(Matrix4x4[] bones, Matrix4x4[] previous, in Matrix4x4 world, float dtScale, LeafBoneCap[]? extra, object? extraKey = null)
     {
         if (Off) return;
         lock (Lock)
@@ -385,7 +410,7 @@ public sealed unsafe class CapeChar
             // the pack / weapon capsules: set again only when the look's set or a switch changed (or default/unset key changed, or _extraKey was replaced externally)
             var curBox = _extraSlot.Current;
             bool extChange = curBox is not null && !ReferenceEquals(curBox.Published, Volatile.Read(ref _extraKey));
-            if (ExtraCapsNeedSet(curBox, key, legacyKey, isLegacy, extra, out bool hasPack, out var nextBox, extChange))
+            if (ExtraCapsNeedSet(curBox, extraKey, extra, out bool hasPack, out var nextBox, extChange))
             {
                 var ex = extra ?? [];
                 int erc;
@@ -707,9 +732,15 @@ public sealed unsafe class CapeChar
         var feel = LeafLive.Current;
         var extraKey = new ExtraCapsKey(lc, feel.Backpack, feel.Weapons, true);
         LeafBoneCap[]? extra = null;
-        if (cc.NeedsExtraCaps(extraKey))
+        object? keyObj;
+        if (cc.TryReuseExtraBox(extraKey, out var reused))
+            keyObj = reused;
+        else
+        {
             extra = lc is null ? [] : lc.Caps.Where(c => c.Kind == LeafCore.BoneCapClothes || (c.Kind == LeafCore.BoneCapPack ? feel.Backpack : feel.Weapons)).Concat(lc.Clothes).Take(LeafCore.MaxCapeExtraCaps).ToArray();   // the clothes last (the per-capsule counters)
-        if (put) cc.HangStepCore(bones, previous, world, gate.Rule, States.Simulated(state), gate.DtScale, extra, extraKey);
-        else cc.StepCore(bones, previous, world, gate.DtScale, extra, extraKey);
+            keyObj = ExtraCapsBox.Typed(extraKey, HasPackCaps(extra), (extraKey.Caps, extraKey.Backpack, extraKey.Weapons));
+        }
+        if (put) cc.HangStep(bones, previous, world, gate.Rule, States.Simulated(state), gate.DtScale, extra, keyObj);
+        else cc.Step(bones, previous, world, gate.DtScale, extra, keyObj);
     }
 }
